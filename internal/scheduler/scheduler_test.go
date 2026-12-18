@@ -865,3 +865,19 @@ func TestRun_SingleBookIsNotFollowedAsASeries(t *testing.T) {
 		t.Fatalf("a one-volume book must rank as before (best score wins): %+v", g)
 	}
 }
+
+// A followed series never grabs an unnumbered release (an omnibus or the
+// first book under its bare title), even when no numbered volume is missing.
+func TestRun_FollowedSeriesSkipsUnnumberedReleases(t *testing.T) {
+	f := newSchedFixture(t)
+	f.want("Primal Hunter", "", "ebook")
+	r := res("The Primal Hunter: A LitRPG Adventure by Zogarth EPUB", "torrent", "epub", 90, "http://prowlarr:9696/1/download?link=en")
+	r.DownloadProtocol = "torrent"
+	f.srch.results["Primal Hunter"] = []models.SearchResult{r}
+	f.s.ownedVolumes = func(context.Context, string, string) (map[int]bool, bool) {
+		return map[int]bool{1: true, 2: true}, true
+	}
+	if stats := f.s.RunCtx(context.Background()); stats.Grabbed != 0 {
+		t.Fatalf("stats: %+v, want nothing grabbed", stats)
+	}
+}
