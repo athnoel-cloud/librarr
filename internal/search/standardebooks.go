@@ -23,9 +23,14 @@ func NewStandardEbooks(cfg *config.Config, client *http.Client) *StandardEbooks 
 	return &StandardEbooks{cfg: cfg, client: client}
 }
 
-func (s *StandardEbooks) Name() string         { return "standardebooks" }
-func (s *StandardEbooks) Label() string        { return "Standard Ebooks" }
-func (s *StandardEbooks) Enabled() bool        { return true }
+func (s *StandardEbooks) Name() string  { return "standardebooks" }
+func (s *StandardEbooks) Label() string { return "Standard Ebooks" }
+
+// Enabled is false when the sources registry gives no base URL, which is how
+// an operator turns the source off.
+func (s *StandardEbooks) Enabled() bool {
+	return s.cfg != nil && s.cfg.Sources != nil && strings.TrimSpace(s.cfg.Sources.StandardEbooks.URL) != ""
+}
 func (s *StandardEbooks) SearchTab() string    { return "main" }
 func (s *StandardEbooks) DownloadType() string { return "direct" }
 

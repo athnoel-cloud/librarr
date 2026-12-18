@@ -23,9 +23,14 @@ func NewGutenberg(cfg *config.Config, client *http.Client) *Gutenberg {
 	return &Gutenberg{cfg: cfg, client: client}
 }
 
-func (g *Gutenberg) Name() string         { return "gutenberg" }
-func (g *Gutenberg) Label() string        { return "Project Gutenberg" }
-func (g *Gutenberg) Enabled() bool        { return true }
+func (g *Gutenberg) Name() string  { return "gutenberg" }
+func (g *Gutenberg) Label() string { return "Project Gutenberg" }
+
+// Enabled is false when the sources registry gives no endpoint: an empty
+// URL can only fail ("unsupported protocol scheme") and trip the breaker.
+func (g *Gutenberg) Enabled() bool {
+	return g.cfg != nil && g.cfg.Sources != nil && strings.TrimSpace(g.cfg.Sources.Gutenberg.URL) != ""
+}
 func (g *Gutenberg) SearchTab() string    { return "main" }
 func (g *Gutenberg) DownloadType() string { return "direct" }
 

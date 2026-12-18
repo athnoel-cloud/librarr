@@ -499,11 +499,11 @@ func TestProwlarr_CategoryLabelAndOffTopicFilter(t *testing.T) {
 
 func TestLooksLikeVideo(t *testing.T) {
 	cases := map[string]bool{
-		"Omniscient.Reader.The.Prophecy.2025.Multi.WEBRIP.mp4": true,
-		"Solo Leveling S01E01 1080p x264":                      true,
-		"Lecteur.Omniscient.Chp.000-291.FR-NoFace696":          false,
-		"Dandadan.T22.Yukinobu.Tatsu.FR.[CBZ]-Dogbanov":        false,
-		"Primal.Hunter.Tome.1.Zogarth.2024.FR.[EPUB]-NOTAG":    false,
+		"Omniscient.Reader.The.Prophecy.2025.Multi.WEBRIP.mp4":    true,
+		"Solo Leveling S01E01 1080p x264":                         true,
+		"Lecteur.Omniscient.Chp.000-291.FR-NoFace696":             false,
+		"Dandadan.T22.Yukinobu.Tatsu.FR.[CBZ]-Dogbanov":           false,
+		"Primal.Hunter.Tome.1.Zogarth.2024.FR.[EPUB]-NOTAG":       false,
 		"Kaiju n°8 Relax T01 [Digital-1200px] [NEO RIP-Club].cbz": false,
 	}
 	for title, want := range cases {
