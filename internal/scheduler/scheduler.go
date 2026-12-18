@@ -435,7 +435,39 @@ func (s *Scheduler) processItem(ctx context.Context, item models.WishlistItem, d
 		return out
 	}
 
-	chosen := results[best.Candidate.Index]
+	// A release the torrent client already holds (409) is never grabbable
+	// again: blocklist it and fall back to the next acceptable release, or
+	// the item would retry the same one on every scan.
+	var chosen models.SearchResult
+	var ref string
+	var alreadyPresent []string
+	for attempt := 0; ; attempt++ {
+		chosen = results[best.Candidate.Index]
+		if dryRun {
+			break
+		}
+		ref, err = s.startDownload(chosen, item)
+		if err == nil || !errors.Is(err, download.ErrTorrentAlreadyPresent) {
+			break
+		}
+		alreadyPresent = append(alreadyPresent, chosen.Title)
+		s.blocklistPresent(chosen, err)
+		remaining := cands[:0:0]
+		for _, c := range cands {
+			if c.Index != best.Candidate.Index {
+				remaining = append(remaining, c)
+			}
+		}
+		cands = remaining
+		best, _ = profile.Choose(cands, item.CurrentFormat)
+		if best == nil || attempt >= 4 {
+			out.Action = "searched"
+			out.Reason = fmt.Sprintf("%d results; already in the torrent client: %s", len(results), strings.Join(alreadyPresent, "; "))
+			slog.Info("scheduler: every acceptable release is already in the torrent client", "title", item.Title, "releases", len(alreadyPresent))
+			s.record(item.ID, out)
+			return out
+		}
+	}
 	out.Candidate = fmt.Sprintf("%s (%s, %s, score %.0f)", chosen.Title, strings.ToUpper(best.Candidate.Format), chosen.Source, chosen.Score)
 	out.Action = "matched"
 	out.Reason = best.Decision.Reason
@@ -452,7 +484,6 @@ func (s *Scheduler) processItem(ctx context.Context, item models.WishlistItem, d
 		return out
 	}
 
-	ref, err := s.startDownload(chosen, item)
 	if err != nil {
 		out.Action = "error"
 		out.Reason = "grab failed: " + err.Error()
@@ -509,6 +540,19 @@ func summariseRejection(total, belowScore, blocked int, rejected []string, decis
 
 // isBlocklisted reports whether any of a release's identifiers is on the
 // blocklist: its download URL, magnet/info hash, or Anna's Archive MD5.
+// blocklistPresent records a release the torrent client already holds so no
+// later scan picks it again.
+func (s *Scheduler) blocklistPresent(r models.SearchResult, err error) {
+	hash := strings.ToLower(strings.TrimSpace(r.InfoHash))
+	var present *download.TorrentAlreadyPresentError
+	if errors.As(err, &present) && present.Hash != "" {
+		hash = strings.ToLower(present.Hash)
+	}
+	if _, dbErr := s.db.AddBlocklistEntry(r.Title, r.Source, torrentURL(r), hash, "already in the torrent client"); dbErr != nil {
+		slog.Warn("scheduler: could not blocklist a release already in the client", "title", r.Title, "error", dbErr)
+	}
+}
+
 func (s *Scheduler) isBlocklisted(r models.SearchResult) bool {
 	for _, u := range []string{r.DownloadURL, r.EpubURL, r.MagnetURL, download.AnnasBlocklistURL(r.MD5)} {
 		if u != "" && s.db.IsBlocklisted(u, "") {
