@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/JeremiahM37/librarr/internal/config"
@@ -510,5 +511,28 @@ func TestLooksLikeVideo(t *testing.T) {
 		if got := LooksLikeVideo(title); got != want {
 			t.Errorf("LooksLikeVideo(%q) = %v, want %v", title, got, want)
 		}
+	}
+}
+
+// Prowlarr answers "nothing" at once on the first query for a term while slow
+// indexers are still searching; one more ask a moment later gets the results.
+func TestProwlarr_RetriesAQuickEmptyAnswer(t *testing.T) {
+	var calls int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if atomic.AddInt32(&calls, 1) == 1 {
+			w.Write([]byte("[]"))
+			return
+		}
+		w.Write([]byte(`[{"title":"Primal.Hunter.Tome.1.FR.[EPUB]","size":2000000,"downloadUrl":"http://example.com/1.torrent","protocol":"torrent","indexer":"C411"}]`))
+	}))
+	defer server.Close()
+
+	p := NewProwlarr(&config.Config{ProwlarrURL: server.URL, ProwlarrAPIKey: "k"}, server.Client(), "main")
+	results, err := p.Search(context.Background(), "Primal Hunter")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(results) != 1 || atomic.LoadInt32(&calls) != 2 {
+		t.Fatalf("got %d results after %d calls, want 1 result after a retry", len(results), calls)
 	}
 }

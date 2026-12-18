@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/JeremiahM37/librarr/internal/config"
 	"github.com/JeremiahM37/librarr/internal/models"
@@ -57,10 +59,28 @@ func (p *Prowlarr) Search(ctx context.Context, query string) ([]models.SearchRes
 	var allResults []models.SearchResult
 	seenHashes := make(map[string]bool)
 
+	// Variants run side by side: one after the other, the second one often
+	// ran out of the search deadline ("context canceled").
+	variants := p.searchVariants(query, categories)
+	type answer struct {
+		results []models.SearchResult
+		err     error
+	}
+	answers := make([]answer, len(variants))
+	var wg sync.WaitGroup
+	for i, v := range variants {
+		wg.Add(1)
+		go func(i int, v prowlarrSearchParams) {
+			defer wg.Done()
+			answers[i].results, answers[i].err = p.searchOnce(ctx, v)
+		}(i, v)
+	}
+	wg.Wait()
+
 	var lastErr error
 	succeeded := 0
-	for _, search := range p.searchVariants(query, categories) {
-		results, err := p.doSearch(ctx, search)
+	for _, a := range answers {
+		results, err := a.results, a.err
 		if err != nil {
 			slog.Warn("prowlarr search variant failed", "tab", p.tab, "error", err)
 			lastErr = err
@@ -124,6 +144,30 @@ func (p *Prowlarr) searchVariants(query string, categories []string) []prowlarrS
 			{query: query, categories: categories, limit: 50},
 		}
 	}
+}
+
+// prowlarrQuickEmpty is how fast an empty answer has to come back to be
+// suspicious: Prowlarr answers at once, before slow indexers reply, on the
+// first query for a term, and has the results a few seconds later.
+const prowlarrQuickEmpty = 3 * time.Second
+
+// searchOnce runs one variant and asks again, once, when Prowlarr answered
+// "nothing" suspiciously fast.
+func (p *Prowlarr) searchOnce(ctx context.Context, params prowlarrSearchParams) ([]models.SearchResult, error) {
+	start := time.Now()
+	results, err := p.doSearch(ctx, params)
+	if err != nil || len(results) > 0 || time.Since(start) > prowlarrQuickEmpty {
+		return results, err
+	}
+	select {
+	case <-ctx.Done():
+		return results, nil
+	case <-time.After(2 * time.Second):
+	}
+	if again, err := p.doSearch(ctx, params); err == nil {
+		return again, nil
+	}
+	return results, nil
 }
 
 func (p *Prowlarr) doSearch(ctx context.Context, params prowlarrSearchParams) ([]models.SearchResult, error) {

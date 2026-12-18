@@ -1356,7 +1356,44 @@ export function Search({
         <EmptyState
           id="search-no-results"
           title={t("no_results")}
-          hint={t("no_results_hint")}
+          hint={t("no_results_other_tab")}
+          action={
+            <div className="flex flex-wrap justify-center gap-2">
+              <button
+                type="button"
+                data-action="retrySearch"
+                className="rounded-lg border border-slate-600 px-3 py-2 text-sm text-slate-200 hover:bg-slate-800"
+                onClick={() => void search(query, media)}
+              >
+                {t("search_retry")}
+              </button>
+              {(["ebook", "manga", "audiobook"] as MediaType[])
+                .filter((kind) => kind !== media)
+                .map((kind) => (
+                  <button
+                    key={kind}
+                    type="button"
+                    data-action="searchOtherTab"
+                    data-arg={kind}
+                    className="rounded-lg bg-indigo-600 px-3 py-2 text-sm text-white hover:bg-indigo-500"
+                    onClick={() => {
+                      setMedia(kind);
+                      void search(query, kind);
+                    }}
+                  >
+                    {t("search_in_tab", {
+                      tab: t(
+                        kind === "ebook"
+                          ? "tab_ebooks"
+                          : kind === "audiobook"
+                            ? "tab_audiobooks"
+                            : "tab_manga",
+                      ),
+                    })}
+                  </button>
+                ))}
+            </div>
+          }
         />
       )}
       {results.length > 0 && (
