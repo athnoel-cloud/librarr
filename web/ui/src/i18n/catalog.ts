@@ -1,6 +1,9 @@
 // Existing English/Russian UI catalog, retained from the pre-React frontend.
 export const catalog = {
   en: {
+    no_results_other_tab: "Indexers sometimes answer late: try again, or look in another tab.",
+    search_retry: "Search again",
+    search_in_tab: "Search in {tab}",
     nav_search: "Search",
     nav_library: "Library",
     nav_downloads: "Downloads",
@@ -719,6 +722,9 @@ export const catalog = {
     zlibrary_enabled: "Z-Library",
   },
   fr: {
+    no_results_other_tab: "Les indexeurs répondent parfois en retard : relancez, ou cherchez dans un autre onglet.",
+    search_retry: "Relancer",
+    search_in_tab: "Chercher dans {tab}",
     item_details: "Détails de {title}",
     item_close: "Fermer",
     item_download_file: "Télécharger le fichier",
