@@ -224,8 +224,8 @@ function App(): React.JSX.Element {
     >
       <Toasts items={toasts} closeLabel={t("close")} onClose={dismiss} />
       <header className="relative bg-slate-900 border-b border-slate-800">
-        <div className="max-w-7xl mx-auto px-4 py-3 flex justify-between">
-          <div className="flex items-center gap-2">
+        <div className="max-w-7xl mx-auto px-4 py-3 flex justify-between gap-2">
+          <div className="flex items-center gap-2 shrink-0">
             <button
               className="hamburger-btn"
               data-action="toggleMobileNav"
@@ -237,9 +237,9 @@ function App(): React.JSX.Element {
               ☰
             </button>
             <img src="/static/logo.svg" alt="" aria-hidden="true" className="h-7 w-7" />
-            <h1 className="text-lg font-bold text-white">Librarr</h1>
+            <h1 className="text-lg font-bold text-white whitespace-nowrap">Librarr</h1>
           </div>
-          <div className="flex gap-3 items-center">
+          <div className="flex gap-2 sm:gap-3 items-center min-w-0">
             {activeDownloads > 0 && (
               <button
                 type="button"
@@ -272,11 +272,18 @@ function App(): React.JSX.Element {
                 </option>
               ))}
             </select>
-            <span id="header-username">{auth.username}</span>
-            <span id="header-role">{auth.role}</span>
+            {/* On a phone the name and role crowd out the logo: the
+                sign-out button stays, they come back from sm upwards. */}
+            <span id="header-username" className="hidden sm:inline truncate max-w-[10rem]">
+              {auth.username}
+            </span>
+            <span id="header-role" className="hidden sm:inline">
+              {auth.role}
+            </span>
             <button
               data-action="doLogout"
-              className="text-sm text-slate-300 hover:text-white"
+              title={auth.username ? `${auth.username} (${auth.role})` : undefined}
+              className="text-sm text-slate-300 hover:text-white whitespace-nowrap"
               onClick={() =>
                 void api<{ logout_url?: string }>("/api/logout", {
                   method: "POST",
