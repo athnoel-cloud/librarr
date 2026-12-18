@@ -2,13 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api, type DownloadJob, type ImportStateName } from "./api";
 import { useTranslation, type TranslationKey } from "./i18n";
 import { translateReason } from "./reasons";
-import {
-  Button,
-  EmptyState,
-  PageHeader,
-  StatusBadge,
-  type Tone,
-} from "./ui";
+import { Button, EmptyState, PageHeader, StatusBadge, type Tone } from "./ui";
 
 // Shared with the header indicator in main.tsx.
 export const activeStatuses = new Set([
@@ -20,12 +14,7 @@ export const activeStatuses = new Set([
   "retry_wait",
 ]);
 // Statuses with a status_* entry in the catalogue; others show as-is.
-const known = new Set([
-  ...activeStatuses,
-  "completed",
-  "error",
-  "dead_letter",
-]);
+const known = new Set([...activeStatuses, "completed", "error", "dead_letter"]);
 // A torrent the client calls "completed" is only a success once the watcher
 // imported it: while the import is pending or failed, the status badge is
 // amber/red so a stalled torrent never looks done.
@@ -57,6 +46,27 @@ const isImportState = (value: unknown): value is ImportStateName =>
   value === "imported" ||
   value === "failed";
 
+// Which bucket a job belongs to on the Downloads page: something to look at
+// (an error, an import that is stuck or refused), still running, or done.
+type Bucket = "attention" | "active" | "done";
+type Group = "current" | Bucket | "all";
+const bucketOf = (job: DownloadJob): Bucket =>
+  job.status === "error" ||
+  job.status === "dead_letter" ||
+  job.import_state === "failed" ||
+  job.import_state === "pending"
+    ? "attention"
+    : activeStatuses.has(job.status)
+      ? "active"
+      : "done";
+const groupKey = "librarr_downloads_group";
+const readGroup = (): Group => {
+  const v = localStorage.getItem(groupKey);
+  return v === "attention" || v === "active" || v === "done" || v === "all"
+    ? v
+    : "current";
+};
+
 export function Downloads({
   setNotice,
 }: {
@@ -66,7 +76,12 @@ export function Downloads({
   const [jobs, setJobs] = useState<DownloadJob[]>([]),
     [refreshing, setRefreshing] = useState(false),
     [clearing, setClearing] = useState(false),
-    [pending, setPending] = useState<Set<string>>(new Set());
+    [pending, setPending] = useState<Set<string>>(new Set()),
+    [group, setGroupState] = useState<Group>(readGroup);
+  const setGroup = (value: Group) => {
+    setGroupState(value);
+    localStorage.setItem(groupKey, value);
+  };
   const load = useCallback(
     async (manual = false) => {
       if (manual) setRefreshing(true);
@@ -145,6 +160,31 @@ export function Downloads({
     }
   };
   const running = jobs.filter((job) => activeStatuses.has(job.status)).length;
+  const counts: Record<Bucket, number> = { attention: 0, active: 0, done: 0 };
+  for (const job of jobs) counts[bucketOf(job)]++;
+  // Attention first, then running, then done: what needs a look is on top.
+  const order: Record<Bucket, number> = { attention: 0, active: 1, done: 2 };
+  const shown = jobs
+    .map((job, index) => ({ job, index, bucket: bucketOf(job) }))
+    .filter(({ bucket }) =>
+      group === "all"
+        ? true
+        : group === "current"
+          ? bucket !== "done"
+          : bucket === group,
+    )
+    .sort((a, b) => order[a.bucket] - order[b.bucket] || a.index - b.index);
+  const chips: { value: Group; label: string; n: number }[] = [
+    {
+      value: "current",
+      label: t("dl_group_current"),
+      n: counts.attention + counts.active,
+    },
+    { value: "attention", label: t("dl_group_attention"), n: counts.attention },
+    { value: "active", label: t("dl_group_active"), n: counts.active },
+    { value: "done", label: t("dl_group_done"), n: counts.done },
+    { value: "all", label: t("dl_group_all"), n: jobs.length },
+  ];
   return (
     <section id="tab-downloads" className="tab-content active space-y-4">
       <PageHeader
@@ -192,8 +232,37 @@ export function Downloads({
           hint={t("no_downloads_hint")}
         />
       )}
+      {jobs.length > 0 && (
+        <div
+          role="group"
+          aria-label={t("dl_group_label")}
+          className="flex flex-wrap gap-2"
+        >
+          {chips.map((chip) => (
+            <button
+              key={chip.value}
+              type="button"
+              data-action="downloadsGroup"
+              data-arg={chip.value}
+              aria-pressed={group === chip.value}
+              onClick={() => setGroup(chip.value)}
+              className={`rounded-full px-3 py-1.5 text-sm border ${
+                group === chip.value
+                  ? "bg-indigo-600 border-indigo-500 text-white"
+                  : "border-slate-700 text-slate-300 hover:bg-slate-800"
+              } ${chip.value === "attention" && chip.n > 0 && group !== chip.value ? "text-amber-300 border-amber-700" : ""}`}
+            >
+              {chip.label}{" "}
+              <span className="tabular-nums opacity-80">{chip.n}</span>
+            </button>
+          ))}
+        </div>
+      )}
+      {jobs.length > 0 && shown.length === 0 && (
+        <EmptyState id="downloads-group-empty" title={t("dl_group_empty")} />
+      )}
       <div id="downloads-list" className="space-y-3">
-        {jobs.map((job, index) => {
+        {shown.map(({ job, index, bucket }) => {
           const progress = job.progress ?? 0,
             id = job.job_id ?? job.hash ?? String(index),
             retrying = pending.has(job.job_id ?? ""),
@@ -204,7 +273,14 @@ export function Downloads({
             <article
               data-download-id={id}
               key={id}
-              className="bg-slate-900 border border-slate-700 rounded-xl p-4 space-y-2"
+              data-bucket={bucket}
+              className={`bg-slate-900 border rounded-xl space-y-2 ${
+                bucket === "attention"
+                  ? "border-amber-700/70 p-4"
+                  : bucket === "done"
+                    ? "border-slate-800 px-4 py-2.5"
+                    : "border-slate-700 p-4"
+              }`}
             >
               <div className="flex flex-wrap items-center gap-2">
                 <StatusBadge
@@ -285,8 +361,10 @@ export function Downloads({
                   </span>
                 </div>
               )}
-              {((job.status === "error" || job.status === "dead_letter") ||
-                (activeStatuses.has(job.status) && (job.hash || job.job_id))) && (
+              {(job.status === "error" ||
+                job.status === "dead_letter" ||
+                (activeStatuses.has(job.status) &&
+                  (job.hash || job.job_id))) && (
                 <div className="flex flex-wrap gap-2 pt-1">
                   {(job.status === "error" || job.status === "dead_letter") && (
                     <Button
@@ -300,16 +378,17 @@ export function Downloads({
                       {retrying ? t("loading") : t("retry")}
                     </Button>
                   )}
-                  {activeStatuses.has(job.status) && (job.hash || job.job_id) && (
-                    <Button
-                      size="sm"
-                      variant="danger"
-                      data-action="cancelDownload"
-                      onClick={() => void cancel(job)}
-                    >
-                      {t("cancel")}
-                    </Button>
-                  )}
+                  {activeStatuses.has(job.status) &&
+                    (job.hash || job.job_id) && (
+                      <Button
+                        size="sm"
+                        variant="danger"
+                        data-action="cancelDownload"
+                        onClick={() => void cancel(job)}
+                      >
+                        {t("cancel")}
+                      </Button>
+                    )}
                 </div>
               )}
             </article>

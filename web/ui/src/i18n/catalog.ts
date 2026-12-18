@@ -1,6 +1,13 @@
 // Existing English/Russian UI catalog, retained from the pre-React frontend.
 export const catalog = {
   en: {
+    dl_group_label: "Show downloads",
+    dl_group_current: "To follow",
+    dl_group_attention: "Needs a look",
+    dl_group_active: "Running",
+    dl_group_done: "Done",
+    dl_group_all: "All",
+    dl_group_empty: "Nothing here",
     no_results_other_tab: "Indexers sometimes answer late: try again, or look in another tab.",
     search_retry: "Search again",
     search_in_tab: "Search in {tab}",
@@ -722,6 +729,13 @@ export const catalog = {
     zlibrary_enabled: "Z-Library",
   },
   fr: {
+    dl_group_label: "Afficher les téléchargements",
+    dl_group_current: "À suivre",
+    dl_group_attention: "À traiter",
+    dl_group_active: "En cours",
+    dl_group_done: "Terminés",
+    dl_group_all: "Tout",
+    dl_group_empty: "Rien ici",
     no_results_other_tab: "Les indexeurs répondent parfois en retard : relancez, ou cherchez dans un autre onglet.",
     search_retry: "Relancer",
     search_in_tab: "Chercher dans {tab}",
