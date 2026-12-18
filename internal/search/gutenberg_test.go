@@ -103,8 +103,12 @@ func TestGutenberg_Search(t *testing.T) {
 		if testGutenberg.Label() != "Project Gutenberg" {
 			t.Errorf("expected label 'Project Gutenberg', got %s", testGutenberg.Label())
 		}
-		if !testGutenberg.Enabled() {
-			t.Error("expected Gutenberg to always be enabled")
+		if !NewGutenberg(configWithRegistry(t), server.Client()).Enabled() {
+			t.Error("expected Gutenberg to be enabled with an endpoint configured")
+		}
+		disabled := &Gutenberg{cfg: &config.Config{}, client: server.Client()}
+		if disabled.Enabled() {
+			t.Error("expected Gutenberg to be disabled without an endpoint")
 		}
 		if testGutenberg.SearchTab() != "main" {
 			t.Errorf("expected tab main, got %s", testGutenberg.SearchTab())
