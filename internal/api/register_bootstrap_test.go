@@ -35,7 +35,7 @@ func TestRegister_BootstrapRefusedWhenEnvAuthIsConfigured(t *testing.T) {
 	defer database.Close()
 	cfg := &config.Config{AuthUsername: "owner", AuthPassword: "owner-password"}
 
-	rr := postRegister(t, handleRegister(cfg, database, NewSessionStore()), nil)
+	rr := postRegister(t, handleRegister(cfg, database, NewSessionStore(), oidcReadyConst(false)), nil)
 	if rr.Code != http.StatusForbidden {
 		t.Fatalf("anonymous bootstrap with env auth configured: got %d, want 403 (%s)", rr.Code, rr.Body.String())
 	}
@@ -49,7 +49,7 @@ func TestRegister_BootstrapRefusedWhenEnvAuthIsConfigured(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rr = postRegister(t, handleRegister(cfg, database, store), &http.Cookie{Name: sessionCookieName, Value: token})
+	rr = postRegister(t, handleRegister(cfg, database, store, oidcReadyConst(false)), &http.Cookie{Name: sessionCookieName, Value: token})
 	if rr.Code != http.StatusCreated {
 		t.Fatalf("bootstrap by the signed-in operator: got %d, want 201 (%s)", rr.Code, rr.Body.String())
 	}
@@ -67,7 +67,7 @@ func TestRegister_BootstrapStillOpenWithoutAuth(t *testing.T) {
 	}
 	defer database.Close()
 
-	rr := postRegister(t, handleRegister(&config.Config{}, database, NewSessionStore()), nil)
+	rr := postRegister(t, handleRegister(&config.Config{}, database, NewSessionStore(), oidcReadyConst(false)), nil)
 	if rr.Code != http.StatusCreated {
 		t.Fatalf("open instance bootstrap: got %d, want 201 (%s)", rr.Code, rr.Body.String())
 	}

@@ -7,6 +7,10 @@ export interface AuthStatus {
   has_users: boolean;
   oidc_enabled: boolean;
   oidc_provider_name?: string;
+  // How the signed-in account signs in.
+  auth_source?: "local" | "oidc";
+  // false when LOCAL_AUTH_DISABLED sends sign-in to SSO (admins: ?local=1).
+  local_login_enabled?: boolean;
   username?: string;
   role?: Role;
 }
@@ -56,6 +60,11 @@ export interface ScoreBreakdown {
   size_score: number;
   total: number;
   confidence: "high" | "medium" | "low" | string;
+}
+export interface CoverLookup {
+  title: string;
+  author: string;
+  media_type: MediaType;
 }
 export interface WishlistItem {
   id: number;
@@ -129,8 +138,13 @@ export interface LibraryItem {
   num_files?: number;
   pages?: number;
   library?: string;
+  // Where the item is shelved in Audiobookshelf or Kavita, when it is.
   abs_url?: string;
   kavita_url?: string;
+  media_type?: MediaType;
+  source?: string;
+  added_at?: string;
+  tags?: { id: number; name: string; color?: string }[];
 }
 export interface LibraryResponse {
   items?: LibraryItem[];
@@ -183,6 +197,15 @@ export function setUnauthorizedHandler(
 ): void {
   onUnauthorized = handler;
 }
+// Images cannot send headers, so API paths carry the saved key in the URL.
+export function assetUrl(path: string): string {
+  if (!path.startsWith("/api/")) return path;
+  const apiKey = localStorage.getItem("librarr_apikey");
+  if (!apiKey) return path;
+  const url = new URL(path, window.location.origin);
+  url.searchParams.set("apikey", apiKey);
+  return url.pathname + url.search;
+}
 export async function request(
   path: string,
   init: RequestInit = {},
@@ -215,6 +238,18 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
     throw new ApiError(response.status, message);
   }
   return body as T;
+}
+
+export async function lookupCover(
+  item: CoverLookup,
+  signal: AbortSignal,
+): Promise<string> {
+  const data = await api<{ cover_url?: string }>("/api/covers/lookup", {
+    method: "POST",
+    body: JSON.stringify(item),
+    signal,
+  });
+  return data.cover_url || "";
 }
 
 // /auth/status is intentionally public and skips API-key middleware. Validate a

@@ -87,6 +87,7 @@ type Config struct {
 	KavitaURL              string
 	KavitaUser             string
 	KavitaPass             string
+	KavitaAPIKey           string
 	KavitaLibraryPath      string
 	KavitaMangaLibraryPath string
 	KavitaEbookLibraryID   string
@@ -184,6 +185,21 @@ type Config struct {
 	OIDCDefaultRole          string
 	OIDCRequireEmailVerified bool
 	OIDCProxyHeaders         bool
+	// OIDCLinkByUsername lets an SSO login convert an existing local
+	// non-admin account with the same username. Off by default: SSO usernames
+	// can come from claims the user controls. Turn it on to migrate accounts
+	// that SSO created before accounts were linked by subject.
+	OIDCLinkByUsername bool
+	// LocalAuthDisabled turns off password sign-in for everyone but local
+	// admins once the OIDC provider is up. Admins sign in at /login?local=1.
+	LocalAuthDisabled bool
+	// OIDCLogoutURL, when set, is where SSO users are sent on sign-out
+	// instead of the provider's end_session_endpoint. Proxy-header setups
+	// need it to end the proxy's session (e.g. Authentik's outpost sign_out).
+	OIDCLogoutURL string
+	// OIDCPostLogoutRedirectURI is sent to the provider's end_session_endpoint
+	// as post_logout_redirect_uri. It must be registered with the provider.
+	OIDCPostLogoutRedirectURI string
 
 	// Deluge
 	DelugeURL      string
@@ -194,8 +210,15 @@ type Config struct {
 	TransmissionUser string
 	TransmissionPass string
 
+	// rTorrent. RTorrentDirectory is optional: when empty, rTorrent's own
+	// directory.default decides where downloads go.
+	RTorrentURL       string
+	RTorrentUser      string
+	RTorrentPass      string
+	RTorrentDirectory string
+
 	// TorrentClient explicitly selects the active torrent backend
-	// ("qbittorrent" or "transmission"). Empty means auto-detect.
+	// ("qbittorrent", "transmission" or "rtorrent"). Empty means auto-detect.
 	TorrentClient string
 
 	// User Agent
@@ -239,6 +262,13 @@ type Config struct {
 	// OpenLibraryURL is the Open Library origin the author monitor queries
 	// (override for a local mirror or a test stub).
 	OpenLibraryURL string
+	// OpenLibraryContact is an email or phone number sent with cover lookups
+	// so Open Library can reach the operator; it raises their rate limit.
+	OpenLibraryContact string
+	// CoverLookupEnabled lets search results and library items without a
+	// cover look one up on Open Library. Off means no cover requests leave
+	// the server.
+	CoverLookupEnabled bool
 }
 
 // Load reads configuration from environment variables with sensible defaults,
@@ -301,9 +331,16 @@ func (c *Config) probeSettingsFileWritable() {
 	_ = os.Remove(probe)
 }
 
+// DBPathFromEnv returns the SQLite database path: LIBRARR_DB_PATH, or
+// /data/librarr.db. Commands that need only the database use it instead of
+// Load, which also reads settings and fetches the sources registry.
+func DBPathFromEnv() string {
+	return getEnv("LIBRARR_DB_PATH", "/data/librarr.db")
+}
+
 // buildFromEnv returns a Config populated from environment variables and defaults.
 func buildFromEnv() *Config {
-	dbPath := getEnv("LIBRARR_DB_PATH", "/data/librarr.db")
+	dbPath := DBPathFromEnv()
 	cachePath := filepath.Join(filepath.Dir(dbPath), "sources-cache.json")
 	registry := sources.Load(
 		getEnv("LIBRARR_SOURCES_PATH", ""),
@@ -365,6 +402,7 @@ func buildFromEnv() *Config {
 		KavitaURL:              getEnv("KAVITA_URL", ""),
 		KavitaUser:             getEnv("KAVITA_USER", ""),
 		KavitaPass:             getEnv("KAVITA_PASS", ""),
+		KavitaAPIKey:           getEnv("KAVITA_API_KEY", ""),
 		KavitaLibraryPath:      getEnv("KAVITA_LIBRARY_PATH", ""),
 		KavitaMangaLibraryPath: getEnv("KAVITA_MANGA_LIBRARY_PATH", ""),
 		KavitaEbookLibraryID:   getEnv("KAVITA_EBOOK_LIBRARY_ID", ""),
@@ -425,7 +463,7 @@ func buildFromEnv() *Config {
 
 		LNCrawlContainer: getEnv("LNCRAWL_CONTAINER", ""),
 
-		SettingsFile: deriveSettingsFile(os.Getenv("SETTINGS_FILE"), getEnv("LIBRARR_DB_PATH", "/data/librarr.db")),
+		SettingsFile: deriveSettingsFile(os.Getenv("SETTINGS_FILE"), dbPath),
 
 		OIDCEnabled:              getEnvBool("OIDC_ENABLED", false),
 		OIDCProviderName:         getEnv("OIDC_PROVIDER_NAME", "SSO"),
@@ -438,12 +476,23 @@ func buildFromEnv() *Config {
 		OIDCRequireEmailVerified: getEnvBool("OIDC_REQUIRE_EMAIL_VERIFIED", true),
 		OIDCProxyHeaders:         getEnvBool("OIDC_PROXY_HEADERS_ENABLED", false),
 
+		OIDCLinkByUsername: getEnvBool("OIDC_LINK_BY_USERNAME", false),
+		LocalAuthDisabled:  getEnvBool("LOCAL_AUTH_DISABLED", false),
+
+		OIDCLogoutURL:             getEnv("OIDC_LOGOUT_URL", ""),
+		OIDCPostLogoutRedirectURI: getEnv("OIDC_POST_LOGOUT_REDIRECT_URI", ""),
+
 		DelugeURL:      getEnv("DELUGE_URL", ""),
 		DelugePassword: getEnv("DELUGE_PASSWORD", ""),
 
 		TransmissionURL:  getEnv("TRANSMISSION_URL", ""),
 		TransmissionUser: getEnv("TRANSMISSION_USER", ""),
 		TransmissionPass: getEnv("TRANSMISSION_PASS", ""),
+
+		RTorrentURL:       getEnv("RTORRENT_URL", ""),
+		RTorrentUser:      getEnv("RTORRENT_USER", ""),
+		RTorrentPass:      getEnv("RTORRENT_PASS", ""),
+		RTorrentDirectory: getEnv("RTORRENT_DIRECTORY", ""),
 
 		TorrentClient: getEnv("TORRENT_CLIENT", ""),
 
@@ -473,6 +522,8 @@ func buildFromEnv() *Config {
 		AuthorCheckIntervalDays: getEnvInt("AUTHOR_CHECK_INTERVAL_DAYS", 7),
 		AuthorMonitorAutoAdd:    getEnvBool("AUTHOR_MONITOR_AUTO_ADD", true),
 		OpenLibraryURL:          getEnv("OPENLIBRARY_URL", "https://openlibrary.org"),
+		OpenLibraryContact:      getEnv("OPENLIBRARY_CONTACT", ""),
+		CoverLookupEnabled:      getEnvBool("COVER_LOOKUP_ENABLED", true),
 	}
 }
 
@@ -503,7 +554,7 @@ func (c *Config) HasAudiobookshelf() bool {
 
 // HasKavita returns true if Kavita is configured.
 func (c *Config) HasKavita() bool {
-	return c.KavitaURL != "" && c.KavitaUser != "" && c.KavitaPass != ""
+	return c.KavitaURL != "" && (c.KavitaAPIKey != "" || (c.KavitaUser != "" && c.KavitaPass != ""))
 }
 
 // HasCalibre returns true if Calibre library path is configured.
@@ -541,16 +592,21 @@ func (c *Config) HasTransmission() bool {
 	return c.TransmissionURL != ""
 }
 
+// HasRTorrent returns true if rTorrent is configured.
+func (c *Config) HasRTorrent() bool {
+	return c.RTorrentURL != ""
+}
+
 // HasTorrentClient returns true if any torrent download backend is configured.
 func (c *Config) HasTorrentClient() bool {
-	return c.HasQBittorrent() || c.HasTransmission()
+	return c.HasQBittorrent() || c.HasTransmission() || c.HasRTorrent()
 }
 
 // ActiveTorrentClient resolves which torrent backend handles torrents:
 //   - an explicit, configured TORRENT_CLIENT wins ("qbittorrent"/"qbit"/"qb"
-//     or "transmission");
+//     or "transmission" or "rtorrent");
 //   - otherwise qBittorrent is preferred for backward compatibility;
-//   - otherwise Transmission if it alone is configured;
+//   - otherwise Transmission, then rTorrent, whichever is configured;
 //   - else "" (no torrent client).
 func (c *Config) ActiveTorrentClient() string {
 	switch strings.ToLower(strings.TrimSpace(c.TorrentClient)) {
@@ -562,12 +618,19 @@ func (c *Config) ActiveTorrentClient() string {
 		if c.HasTransmission() {
 			return "transmission"
 		}
+	case "rtorrent":
+		if c.HasRTorrent() {
+			return "rtorrent"
+		}
 	}
 	if c.HasQBittorrent() {
 		return "qbittorrent"
 	}
 	if c.HasTransmission() {
 		return "transmission"
+	}
+	if c.HasRTorrent() {
+		return "rtorrent"
 	}
 	return ""
 }
@@ -623,6 +686,10 @@ func (c *Config) applySettingsFileOverrides() {
 		"transmission_url":          &c.TransmissionURL,
 		"transmission_user":         &c.TransmissionUser,
 		"transmission_pass":         &c.TransmissionPass,
+		"rtorrent_url":              &c.RTorrentURL,
+		"rtorrent_user":             &c.RTorrentUser,
+		"rtorrent_pass":             &c.RTorrentPass,
+		"rtorrent_directory":        &c.RTorrentDirectory,
 		"torrent_client":            &c.TorrentClient,
 		"prowlarr_url":              &c.ProwlarrURL,
 		"prowlarr_api_key":          &c.ProwlarrAPIKey,
@@ -637,6 +704,7 @@ func (c *Config) applySettingsFileOverrides() {
 		"kavita_url":                &c.KavitaURL,
 		"kavita_user":               &c.KavitaUser,
 		"kavita_pass":               &c.KavitaPass,
+		"kavita_api_key":            &c.KavitaAPIKey,
 		"kavita_library_path":       &c.KavitaLibraryPath,
 		"kavita_manga_library_path": &c.KavitaMangaLibraryPath,
 		"kavita_ebook_library_id":   &c.KavitaEbookLibraryID,

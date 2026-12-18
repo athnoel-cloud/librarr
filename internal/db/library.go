@@ -20,7 +20,7 @@ import (
 // --- Library Items ---
 
 const libraryItemColumns = `id, title, author, file_path, original_path, file_size,
-	file_format, media_type, source, source_id, metadata, content_hash, added_at`
+	file_format, media_type, source, source_id, metadata, content_hash, added_at, cover_file`
 
 // AddItemOutcome describes whether AddItem inserted a new row or reused an
 // existing file-level identity.
@@ -485,6 +485,9 @@ func (d *DB) DeleteItem(id int64) error {
 	if _, err := tx.Exec("DELETE FROM item_tags WHERE item_id = ?", id); err != nil {
 		return err
 	}
+	if _, err := tx.Exec("DELETE FROM library_links WHERE item_id = ?", id); err != nil {
+		return err
+	}
 	result, err := tx.Exec("DELETE FROM library_items WHERE id = ?", id)
 	if err != nil {
 		return err
@@ -499,26 +502,6 @@ func (d *DB) DeleteItem(id int64) error {
 	return tx.Commit()
 }
 
-// DeleteItemBySourceID removes a library item by its source_id field.
-func (d *DB) DeleteItemBySourceID(sourceID string) error {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	tx, err := d.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if _, err := tx.Exec("UPDATE wishlist SET library_item_id = 0 WHERE library_item_id IN (SELECT id FROM library_items WHERE source_id = ?)", sourceID); err != nil {
-		return err
-	}
-	if _, err := tx.Exec("DELETE FROM item_tags WHERE item_id IN (SELECT id FROM library_items WHERE source_id = ?)", sourceID); err != nil {
-		return err
-	}
-	if _, err := tx.Exec("DELETE FROM library_items WHERE source_id = ?", sourceID); err != nil {
-		return err
-	}
-	return tx.Commit()
-}
 func scanLibraryItems(rows *sql.Rows) ([]models.LibraryItem, error) {
 	var items []models.LibraryItem
 	for rows.Next() {
@@ -529,7 +512,7 @@ func scanLibraryItems(rows *sql.Rows) ([]models.LibraryItem, error) {
 			&item.ID, &item.Title, &item.Author, &item.FilePath,
 			&item.OriginalPath, &item.FileSize, &item.FileFormat,
 			&item.MediaType, &item.Source, &item.SourceID,
-			&metadataStr, &item.ContentHash, &ts,
+			&metadataStr, &item.ContentHash, &ts, &item.CoverFile,
 		); err != nil {
 			return nil, err
 		}
@@ -552,6 +535,9 @@ func ItemToJSON(item models.LibraryItem) map[string]interface{} {
 		"source":        item.Source,
 		"source_id":     item.SourceID,
 		"added_at":      item.AddedAt.Format(time.RFC3339),
+	}
+	if item.CoverFile != "" {
+		m["cover_url"] = fmt.Sprintf("/api/library/%d/cover", item.ID)
 	}
 	if item.Metadata != "" && item.Metadata != "{}" {
 		var meta map[string]interface{}

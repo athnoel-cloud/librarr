@@ -9,6 +9,7 @@ import {
 } from "react";
 import {
   api,
+  lookupCover,
   request,
   type DownloadJob,
   type SearchResult,
@@ -132,6 +133,9 @@ function formatSize(value?: number | string) {
   }
   return `${n.toFixed(i ? 1 : 0)} ${units[i]}`;
 }
+const coverConcurrency = 3;
+const coverFieldMax = 300;
+const encoder = new TextEncoder();
 const isHttp = (value?: string) => !!value && /^https?:\/\//.test(value);
 const formatOf = (result: SearchResult) => (result.format || "").toLowerCase();
 const indexerOf = (result: SearchResult) =>
@@ -826,6 +830,11 @@ export function Search({
   const abort = useRef<AbortController | null>(null);
   const generation = useRef(0);
   const pending = useRef(new Set<string>());
+  const [covers, setCovers] = useState<Record<string, string>>({});
+  const asked = useRef(new Set<string>());
+  const coverMedia = useRef<MediaType>("ebook");
+  const coverQueue = useRef<{ key: string; row: SearchResult }[]>([]);
+  const coverActive = useRef(0);
   const annotated = useMemo(
     () =>
       results.map((result) => ({
@@ -968,6 +977,59 @@ export function Search({
     return () => window.clearTimeout(timer);
   }, [completedKeys]);
   useEffect(() => () => abort.current?.abort(), []);
+  // Starts queued lookups until coverConcurrency are running. Each one belongs
+  // to the search that started it; a newer search ignores its answer and its
+  // place in the count.
+  function pumpCovers() {
+    const controller = abort.current;
+    if (!controller) return;
+    const id = generation.current;
+    const kind = coverMedia.current;
+    const current = () => !controller.signal.aborted && id === generation.current;
+    while (
+      coverActive.current < coverConcurrency &&
+      coverQueue.current.length
+    ) {
+      const { key, row } = coverQueue.current.shift()!;
+      asked.current.add(key);
+      coverActive.current++;
+      lookupCover(
+        { title: row.title, author: row.author || "", media_type: kind },
+        controller.signal,
+      )
+        .then((url) => {
+          if (url && current()) setCovers((old) => ({ ...old, [key]: url }));
+        })
+        .catch(() => {
+          /* Covers are best-effort; the placeholder stays. */
+        })
+        .finally(() => {
+          if (id !== generation.current) return;
+          coverActive.current--;
+          pumpCovers();
+        });
+    }
+  }
+  useEffect(() => {
+    if (coverMedia.current === "manga") return;
+    const timer = window.setTimeout(() => {
+      // Rebuilt in display order each time, so the cards at the top go next
+      // even after a re-sort or a stream update.
+      coverQueue.current = rendered
+          .map((entry) => entry.result)
+        .filter(
+          (row) =>
+            !row.cover_url &&
+            !asked.current.has(keyOf(row)) &&
+            // The server rejects an over-long field.
+            encoder.encode(row.title).length <= coverFieldMax &&
+            encoder.encode(row.author || "").length <= coverFieldMax,
+        )
+        .map((row) => ({ key: keyOf(row), row }));
+      pumpCovers();
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [rendered]);
   // The drawer belongs to this tab: leaving the tab closes it.
   useEffect(() => {
     if (!active) setDetail(null);
@@ -978,6 +1040,11 @@ export function Search({
     const controller = new AbortController();
     abort.current = controller;
     const id = ++generation.current;
+    asked.current = new Set();
+    coverQueue.current = [];
+    coverActive.current = 0;
+    coverMedia.current = kind;
+    setCovers({});
     setLoading(true);
     setSearched(true);
     setResults([]);
@@ -1427,7 +1494,7 @@ export function Search({
         {rendered.map(({ result, lang }, index) => {
           const key = keyOf(result);
           const props: RowProps = {
-            result,
+            result: result.cover_url || !covers[key] ? result : { ...result, cover_url: covers[key] },
             index,
             lang,
             outcome: outcomes[key],

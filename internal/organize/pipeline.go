@@ -68,7 +68,7 @@ func (o *Organizer) placeFile(src, dst string) error {
 }
 
 // OrganizeEbook moves an ebook file into the organized directory structure: {EbookDir}/{Author}/{Title}/{file}
-// Also copies to KAVITA_LIBRARY_PATH if configured.
+// Copies to external libraries are LibraryTargets' job.
 func (o *Organizer) OrganizeEbook(filePath, title, author string) (string, error) {
 	if !o.cfg.FileOrgEnabled {
 		return filePath, nil
@@ -103,19 +103,6 @@ func (o *Organizer) OrganizeEbook(filePath, title, author string) (string, error
 	}
 
 	slog.Info("ebook organized", "title", title, "dest", destPath, "mode", o.importMode())
-
-	// Also copy to Kavita ebook library if configured.
-	if o.cfg.KavitaLibraryPath != "" {
-		kavitaDir, err := joinUnder(o.cfg.KavitaLibraryPath, filepath.Join(safeAuthor, safeTitle))
-		if err == nil && os.MkdirAll(kavitaDir, 0755) == nil {
-			kavitaDest := filepath.Join(kavitaDir, filepath.Base(destPath))
-			if err := copyFileForOrg(destPath, kavitaDest); err != nil {
-				slog.Warn("copy to kavita ebook library failed", "error", err)
-			} else {
-				slog.Info("copied to kavita ebook library", "path", kavitaDest)
-			}
-		}
-	}
 
 	return destPath, nil
 }
@@ -363,8 +350,12 @@ func hardlinkFile(src, dst string) error {
 		return nil
 	}
 	// An existing destination is not a reason to copy: replace it and relink,
-	// matching the overwrite behavior of the move and copy modes.
+	// matching the overwrite behavior of the move and copy modes. Unless it is
+	// src itself: removing it would delete the only copy.
 	if errors.Is(err, fs.ErrExist) {
+		if sameFile(src, dst) {
+			return nil
+		}
 		if rmErr := os.Remove(dst); rmErr == nil {
 			if relinkErr := linkFile(src, dst); relinkErr == nil {
 				return nil
@@ -430,13 +421,29 @@ func syncFile(path string) error {
 }
 
 // copyFileForOrg copies a file without removing the source (streaming).
+// When dst already is src (the same path, or a hardlink to it) it returns
+// without writing: opening dst truncates it, which would empty src too.
 func copyFileForOrg(src, dst string) error {
 	srcFile, err := os.Open(src)
 	if err != nil {
 		return err
 	}
 	defer srcFile.Close()
+	if sameFile(src, dst) {
+		return nil
+	}
 	return copyReaderToFile(srcFile, dst)
+}
+
+// sameFile reports whether a and b are the same file: the same path, or
+// hardlinks to the same data.
+func sameFile(a, b string) bool {
+	aInfo, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	bInfo, err := os.Stat(b)
+	return err == nil && os.SameFile(aInfo, bInfo)
 }
 
 // copyReaderToFile streams r into dst; removes a partial dst on failure.

@@ -9,12 +9,15 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/JeremiahM37/librarr/internal/config"
+	"github.com/JeremiahM37/librarr/internal/covers"
 	"github.com/JeremiahM37/librarr/internal/db"
 	"github.com/JeremiahM37/librarr/internal/download"
+	"github.com/JeremiahM37/librarr/internal/links"
 	"github.com/JeremiahM37/librarr/internal/metadata"
 	"github.com/JeremiahM37/librarr/internal/organize"
 	"github.com/JeremiahM37/librarr/internal/scheduler"
@@ -35,6 +38,7 @@ type Server struct {
 	downloadMgr    *download.Manager
 	qb             *download.QBittorrentClient
 	transmission   *download.TransmissionClient
+	rtorrent       *download.RTorrentClient
 	sab            *download.SABnzbdClient
 	mux            *http.ServeMux
 	sessions       *SessionStore
@@ -49,10 +53,14 @@ type Server struct {
 	wishlistClean  *scheduler.WishlistCleaner
 	seriesDetector *scheduler.SeriesDetector
 	authorMonitor  *scheduler.AuthorMonitor
+	coverJob       *covers.Job
+	coverResolver  *metadata.CoverResolver
+	coverStore     *covers.Store
+	linkSync       *links.Syncer
 }
 
 // NewServer creates the HTTP API server.
-func NewServer(cfg *config.Config, database *db.DB, searchMgr *search.Manager, downloadMgr *download.Manager, qb *download.QBittorrentClient, transmission *download.TransmissionClient, sab *download.SABnzbdClient, organizer *organize.Organizer, targets *organize.LibraryTargets) *Server {
+func NewServer(cfg *config.Config, database *db.DB, searchMgr *search.Manager, downloadMgr *download.Manager, qb *download.QBittorrentClient, transmission *download.TransmissionClient, rtorrent *download.RTorrentClient, sab *download.SABnzbdClient, organizer *organize.Organizer, targets *organize.LibraryTargets) *Server {
 	sessions := NewSessionStore()
 
 	// Configure which reverse proxies may set forwarded headers we honor.
@@ -107,6 +115,35 @@ func NewServer(cfg *config.Config, database *db.DB, searchMgr *search.Manager, d
 	authorMon := scheduler.NewAuthorMonitor(cfg, database, ws)
 	authorMon.SetOpenLibraryURL(cfg.OpenLibraryURL)
 
+	coverBaseURL := func() string {
+		if cfg.Sources != nil && cfg.Sources.OpenLibrary.CoverURL != "" {
+			return cfg.Sources.OpenLibrary.CoverURL
+		}
+		return defaultCoverBaseURL
+	}
+	coverResolver := metadata.NewCoverResolver(metadata.CoverResolverOptions{
+		Cache:      database,
+		HTTPClient: &http.Client{Timeout: 15 * time.Second},
+		SearchURL: func() string {
+			if cfg.Sources != nil && cfg.Sources.OpenLibrary.SearchURL != "" {
+				return cfg.Sources.OpenLibrary.SearchURL
+			}
+			return defaultCoverSearchURL
+		},
+		CoverBaseURL: coverBaseURL,
+		Contact:      cfg.OpenLibraryContact,
+	})
+	// With lookups off, the cover job saves embedded covers only.
+	var coverJobResolver covers.Resolver
+	if cfg.CoverLookupEnabled {
+		coverJobResolver = coverResolver
+	}
+	coverStore := covers.NewStore(
+		filepath.Join(filepath.Dir(database.GetDBPath()), "covers"),
+		&http.Client{Timeout: 30 * time.Second},
+		coverBaseURL,
+	).WithUserAgent(coverResolver.UserAgent())
+
 	s := &Server{
 		cfg:            cfg,
 		db:             database,
@@ -114,6 +151,7 @@ func NewServer(cfg *config.Config, database *db.DB, searchMgr *search.Manager, d
 		downloadMgr:    downloadMgr,
 		qb:             qb,
 		transmission:   transmission,
+		rtorrent:       rtorrent,
 		sab:            sab,
 		mux:            http.NewServeMux(),
 		sessions:       sessions,
@@ -126,10 +164,20 @@ func NewServer(cfg *config.Config, database *db.DB, searchMgr *search.Manager, d
 		wishlistClean:  wishlistClean,
 		seriesDetector: seriesDet,
 		authorMonitor:  authorMon,
+		coverResolver:  coverResolver,
+		coverStore:     coverStore,
+		coverJob:       covers.NewJob(database, coverStore, coverJobResolver, func() []string { return coverMediaTypes }),
+		linkSync:       links.NewSyncer(cfg, database),
+	}
+	if targets != nil {
+		targets.SetAfterImport(s.linkSync.Kick)
 	}
 
 	// Initialize OIDC handler if configured.
 	s.oidc = NewOIDCHandler(cfg, database, sessions)
+	if cfg.LocalAuthDisabled && !s.oidc.Ready() {
+		slog.Warn("LOCAL_AUTH_DISABLED is set but OIDC is not available yet; local sign-in stays enabled until the provider is reachable")
+	}
 
 	// Initialize rate limiter if enabled.
 	if cfg.RateLimitEnabled {
@@ -146,6 +194,15 @@ func NewServer(cfg *config.Config, database *db.DB, searchMgr *search.Manager, d
 	return s
 }
 
+const (
+	defaultCoverSearchURL = "https://openlibrary.org/search.json"
+	defaultCoverBaseURL   = "https://covers.openlibrary.org"
+)
+
+// coverMediaTypes lists the media types the cover job fills; manga is not
+// looked up.
+var coverMediaTypes = []string{"ebook", "audiobook"}
+
 // StartScheduler starts the background scheduler loop.
 func (s *Server) StartScheduler(ctx context.Context) {
 	// Start author monitor in a separate goroutine.
@@ -154,6 +211,15 @@ func (s *Server) StartScheduler(ctx context.Context) {
 	}
 	if s.wishlistClean != nil && s.cfg.WishlistCleanupEnabled {
 		go s.wishlistClean.Start(ctx)
+	}
+	if s.coverJob != nil {
+		go s.coverJob.Start(ctx)
+	}
+	if s.linkSync != nil {
+		go s.linkSync.Start(ctx)
+	}
+	if s.oidc != nil {
+		go s.oidc.StartDiscoveryLoop(ctx)
 	}
 	// Scheduler.Start blocks until ctx is cancelled.
 	if s.scheduler != nil {
@@ -213,6 +279,9 @@ func (s *Server) registerRoutes() {
 func (s *Server) registerCoreRoutes() {
 	// Root -- API info page.
 	s.mux.HandleFunc("GET /{$}", s.handleRoot)
+	// The same page; /login?local=1 is the admin's password sign-in when
+	// LOCAL_AUTH_DISABLED sends everyone else to SSO.
+	s.mux.HandleFunc("GET /login", s.handleRoot)
 
 	// Frontend assets (CSS/JS/fonts), embedded in the binary. Served without
 	// auth (isExempt allows /static/) — the login screen needs them too.
@@ -243,11 +312,16 @@ func (s *Server) registerCoreRoutes() {
 // registerAuthRoutes wires authentication, account, and user management.
 func (s *Server) registerAuthRoutes() {
 	// Authentication.
-	s.mux.HandleFunc("POST /api/login", handleLogin(s.cfg, s.db, s.sessions))
-	s.mux.HandleFunc("POST /api/login/totp", handleLoginTOTP(s.db, s.sessions))
-	s.mux.HandleFunc("POST /api/register", handleRegister(s.cfg, s.db, s.sessions))
-	s.mux.HandleFunc("POST /api/logout", handleLogout(s.sessions, s.db))
-	s.mux.HandleFunc("GET /api/auth/status", handleAuthStatus(s.cfg, s.db, s.sessions))
+	// Local sign-in stays open even with LOCAL_AUTH_DISABLED until OIDC
+	// provider discovery succeeds, so a provider outage at startup never
+	// locks out the instance.
+	oidcReady := func() bool { return s.oidc.Ready() }
+	s.mux.HandleFunc("POST /api/login", handleLogin(s.cfg, s.db, s.sessions, oidcReady))
+	s.mux.HandleFunc("POST /api/login/totp", handleLoginTOTP(s.cfg, s.db, s.sessions, oidcReady))
+	s.mux.HandleFunc("POST /api/register", handleRegister(s.cfg, s.db, s.sessions, oidcReady))
+	s.mux.HandleFunc("POST /api/logout", handleLogout(s.cfg, s.oidc, s.sessions, s.db))
+	s.mux.HandleFunc("GET /api/auth/status", handleAuthStatus(s.cfg, s.db, s.sessions, oidcReady))
+	s.mux.HandleFunc("POST /api/me/sso-link", s.oidc.HandleLinkStart)
 
 	// User management (admin only).
 	s.mux.HandleFunc("GET /api/users", requireAdmin(handleListUsers(s.db)))
@@ -316,6 +390,10 @@ func (s *Server) registerLibraryRoutes() {
 	s.mux.HandleFunc("DELETE /api/library/book/{id}", s.handleDeleteBook)
 	s.mux.HandleFunc("DELETE /api/library/audiobook/{id}", s.handleDeleteAudiobook)
 	s.mux.HandleFunc("DELETE /api/library/manga/{id}", s.handleDeleteManga)
+	s.mux.HandleFunc("GET /api/library/{id}", s.handleLibraryItem)
+	s.mux.HandleFunc("GET /api/library/{id}/cover", s.handleLibraryCover)
+	s.mux.HandleFunc("GET /api/library/{id}/file", s.handleLibraryFile)
+	s.mux.HandleFunc("POST /api/covers/lookup", s.handleCoverLookup)
 	s.mux.HandleFunc("GET /api/stats", s.handleStats)
 	s.mux.HandleFunc("GET /api/activity", s.handleActivity)
 
@@ -409,6 +487,7 @@ func (s *Server) registerAdminRoutes() {
 	s.mux.HandleFunc("POST /api/test/prowlarr", requireAdmin(s.handleTestProwlarr))
 	s.mux.HandleFunc("POST /api/test/qbittorrent", requireAdmin(s.handleTestQBittorrent))
 	s.mux.HandleFunc("POST /api/test/transmission", requireAdmin(s.handleTestTransmission))
+	s.mux.HandleFunc("POST /api/test/rtorrent", requireAdmin(s.handleTestRTorrent))
 	s.mux.HandleFunc("POST /api/test/audiobookshelf", requireAdmin(s.handleTestAudiobookshelf))
 	s.mux.HandleFunc("POST /api/test/kavita", requireAdmin(s.handleTestKavita))
 	s.mux.HandleFunc("POST /api/test/sabnzbd", requireAdmin(s.handleTestSABnzbd))

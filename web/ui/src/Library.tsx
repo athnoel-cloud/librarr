@@ -1,6 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api, type LibraryItem, type LibraryResponse } from "./api";
-import { useTranslation } from "./i18n";
+import {
+  api,
+  ApiError,
+  assetUrl,
+  type LibraryItem,
+  type LibraryResponse,
+  type MediaType,
+} from "./api";
+import { useTranslation, type TranslationKey } from "./i18n";
 import { EmptyState } from "./ui";
 
 type Category = "ebooks" | "audiobooks" | "manga";
@@ -62,9 +69,11 @@ function size(value?: number | string): string {
 function Cover({
   item,
   index,
+  sizing = "w-full h-48",
 }: {
   item: LibraryItem;
   index: number;
+  sizing?: string;
 }): React.JSX.Element {
   const [failed, setFailed] = useState(false);
   const title = displayTitle(item) || "?";
@@ -72,16 +81,16 @@ function Cover({
     return (
       <div
         data-cover-fallback
-        className={`w-full h-48 bg-gradient-to-br ${gradients[index % gradients.length]} flex items-center justify-center text-3xl font-bold text-white/80`}
+        className={`${sizing} bg-gradient-to-br ${gradients[index % gradients.length]} flex items-center justify-center text-3xl font-bold text-white/80`}
       >
         {initials(title)}
       </div>
     );
   return (
     <img
-      src={item.cover_url}
+      src={assetUrl(item.cover_url)}
       alt=""
-      className="w-full h-48 object-cover"
+      className={`${sizing} object-cover`}
       loading="lazy"
       onError={() => setFailed(true)}
     />
@@ -94,35 +103,47 @@ function Card({
   category,
   remove,
   removing,
+  open,
 }: {
   item: LibraryItem;
   index: number;
   category: Category;
   remove: (item: LibraryItem) => void;
   removing: boolean;
+  open?: () => void;
 }): React.JSX.Element {
   const { t } = useTranslation();
   const title = displayTitle(item) || t("unknown_title");
-  const format =
-    item.file_format || item.format || item.file_path?.match(/\.([^./\\]+)$/)?.[1] || "";
+  const format = formatOf(item);
   return (
-    <article className="book-card bg-slate-900 rounded-xl overflow-hidden border border-slate-700 relative group">
-      <Cover item={item} index={index} />
-      {item.id != null && !item.kavita_url && (
+    <article className="book-card bg-slate-900 rounded-xl overflow-hidden border border-slate-800 relative group">
+      <Cover item={item} index={typeof item.id === "number" ? item.id : index} />
+      {item.id != null && (
         <button
           data-action="deleteLibraryItem"
           title={t("library_remove")}
           aria-label={t("library_remove")}
           disabled={removing}
           onClick={() => remove(item)}
-          className="absolute top-2 right-2 w-11 h-11 rounded-full bg-slate-950/80 text-white hover:bg-red-700 disabled:opacity-50"
+          className="absolute top-2 right-2 z-10 w-11 h-11 rounded-full bg-slate-950/80 text-white hover:bg-red-700 disabled:opacity-50"
         >
           ✕
         </button>
       )}
-      <div className="p-3 space-y-0.5">
+      <div className="p-3">
         <h3 className="text-sm font-semibold text-white [overflow-wrap:anywhere]">
-          {title}
+          {open ? (
+            <button
+              type="button"
+              data-action="openLibraryItem"
+              className="text-left hover:underline after:absolute after:inset-0"
+              onClick={open}
+            >
+              {title}
+            </button>
+          ) : (
+            title
+          )}
         </h3>
         {item.author && (
           <p className="text-sm text-slate-400">{item.author}</p>
@@ -160,7 +181,7 @@ function Card({
         </div>
         {item.abs_url && (
           <a
-            className="block text-sm text-indigo-300 hover:underline"
+            className="relative z-10"
             href={item.abs_url}
             target="_blank"
             rel="noreferrer"
@@ -170,7 +191,7 @@ function Card({
         )}
         {item.kavita_url && (
           <a
-            className="block text-sm text-indigo-300 hover:underline"
+            className="relative z-10"
             href={item.kavita_url}
             target="_blank"
             rel="noreferrer"
@@ -180,6 +201,199 @@ function Card({
         )}
       </div>
     </article>
+  );
+}
+
+function formatOf(item: LibraryItem): string {
+  return (
+    item.file_format ||
+    item.format ||
+    item.file_path?.match(/\.([^./\\]+)$/)?.[1] ||
+    ""
+  );
+}
+const mediaLabels: Record<MediaType, TranslationKey> = {
+  ebook: "tab_ebooks",
+  audiobook: "tab_audiobooks",
+  manga: "tab_manga",
+};
+
+export function ItemDetail({
+  id,
+  onClose,
+  remove,
+  removing,
+}: {
+  id: number;
+  onClose: () => void;
+  remove: (item: LibraryItem) => Promise<boolean>;
+  removing: boolean;
+}): React.JSX.Element {
+  const { t } = useTranslation();
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [item, setItem] = useState<LibraryItem | null>(null);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    dialog.current?.showModal();
+  }, []);
+  useEffect(() => {
+    const controller = new AbortController();
+    setItem(null);
+    setError("");
+    api<LibraryItem>(`/api/library/${id}`, { signal: controller.signal })
+      .then(setItem)
+      .catch((e: unknown) => {
+        if (controller.signal.aborted) return;
+        setError(
+          e instanceof ApiError && e.status === 404
+            ? t("item_not_found")
+            : t("item_load_failed", {
+                msg: e instanceof Error ? e.message : String(e),
+              }),
+        );
+      });
+    return () => controller.abort();
+  }, [id]);
+  const title = item ? displayTitle(item) : "";
+  const format = item ? formatOf(item) : "";
+  const added = item?.added_at ? new Date(item.added_at) : null;
+  const facts: [TranslationKey, string][] = item
+    ? [
+        ["item_format", format.toUpperCase()],
+        ["item_size", size(item.file_size ?? item.size)],
+        ["item_type", item.media_type ? t(mediaLabels[item.media_type]) : ""],
+        [
+          "item_added",
+          added && !Number.isNaN(added.getTime())
+            ? added.toLocaleDateString()
+            : "",
+        ],
+        ["item_source", item.source ?? ""],
+      ]
+    : [];
+  return (
+    <dialog
+      ref={dialog}
+      id="library-item-detail"
+      aria-label={item ? t("item_details", { title }) : undefined}
+      aria-busy={!item && !error}
+      className="library-item-detail bg-slate-900 text-slate-200 border border-slate-700 rounded-xl p-0"
+      onClose={onClose}
+      onClick={(event) => {
+        if (event.target === dialog.current) dialog.current?.close();
+      }}
+    >
+      <div className="p-4 sm:p-6">
+        <div className="flex justify-end">
+          <button
+            type="button"
+            data-action="closeLibraryItem"
+            aria-label={t("item_close")}
+            className="w-11 h-11 rounded-full hover:bg-slate-800"
+            onClick={() => dialog.current?.close()}
+          >
+            ✕
+          </button>
+        </div>
+        {error && <p role="alert">{error}</p>}
+        {!item && !error && <p>Loading…</p>}
+        {item && (
+          <div className="flex flex-col sm:flex-row gap-6">
+            <div className="sm:w-48 shrink-0 rounded-lg overflow-hidden self-center sm:self-start">
+              <Cover item={item} index={id} sizing="w-48 h-72" />
+            </div>
+            <div className="min-w-0 flex-1 space-y-4">
+              <div>
+                <h2 className="text-xl font-semibold text-white">{title}</h2>
+                {item.author && <p className="text-slate-400">{item.author}</p>}
+                {item.series && (
+                  <p className="text-indigo-400">{item.series}</p>
+                )}
+              </div>
+              <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
+                {facts
+                  .filter(([, value]) => value)
+                  .map(([label, value]) => (
+                    <div className="contents" key={label}>
+                      <dt className="text-slate-500">{t(label)}</dt>
+                      <dd>{value}</dd>
+                    </div>
+                  ))}
+                {item.file_path && (
+                  <div className="contents">
+                    <dt className="text-slate-500">{t("item_file")}</dt>
+                    <dd className="font-mono text-xs break-all">
+                      {item.file_path}
+                    </dd>
+                  </div>
+                )}
+              </dl>
+              {!!item.tags?.length && (
+                <div>
+                  <h3 className="text-sm text-slate-500">{t("item_tags")}</h3>
+                  <ul className="flex flex-wrap gap-2 mt-1">
+                    {item.tags.map((tag) => (
+                      <li
+                        key={tag.id}
+                        className="px-2 py-1 rounded bg-slate-800 text-xs"
+                        style={tag.color ? { borderLeft: `3px solid ${tag.color}` } : undefined}
+                      >
+                        {tag.name}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              <div className="flex flex-wrap gap-2">
+                {/\.[^./\\]+$/.test(item.file_path ?? "") && (
+                  <a
+                    data-action="downloadLibraryFile"
+                    className="px-4 py-2 rounded-lg bg-indigo-600 text-white"
+                    href={assetUrl(`/api/library/${id}/file`)}
+                    download
+                  >
+                    {t("item_download_file")}
+                  </a>
+                )}
+                {item.abs_url && (
+                  <a
+                    className="px-4 py-2 rounded-lg bg-slate-800"
+                    href={item.abs_url}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    {t("open_in_abs")}
+                  </a>
+                )}
+                {item.kavita_url && (
+                  <a
+                    className="px-4 py-2 rounded-lg bg-slate-800"
+                    href={item.kavita_url}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    {t("open_in_kavita")}
+                  </a>
+                )}
+                <button
+                  type="button"
+                  data-action="removeLibraryItem"
+                  className="px-4 py-2 rounded-lg bg-slate-800 hover:bg-red-700 disabled:opacity-50"
+                  disabled={removing}
+                  onClick={() =>
+                    void remove(item).then((removed) => {
+                      if (removed) dialog.current?.close();
+                    })
+                  }
+                >
+                  {t("item_remove")}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    </dialog>
   );
 }
 
@@ -197,7 +411,8 @@ export function Library({
     [items, setItems] = useState<LibraryItem[]>([]),
     [loading, setLoading] = useState(false),
     [removing, setRemoving] = useState(false),
-    [revision, setRevision] = useState(0);
+    [revision, setRevision] = useState(0),
+    [detail, setDetail] = useState<number | null>(null);
   const requestVersion = useRef(0);
   useEffect(() => {
     const nextQuery = query.trim();
@@ -249,35 +464,42 @@ export function Library({
     }
     return { groups: [...groups], standalone };
   }, [items]);
-  const remove = async (item: LibraryItem) => {
-    const title = displayTitle(item) || t("unknown_title");
+  const remove = async (item: LibraryItem): Promise<boolean> => {
     if (
       removing ||
       item.id == null ||
-      item.kavita_url ||
-      !window.confirm(t("confirm_remove_library", { title }))
+      !window.confirm(t("confirm_remove_library", { title: displayTitle(item) || t("unknown_title") }))
     )
-      return;
-    const type = category === "audiobooks"
-      ? "audiobook"
-      : category === "manga" ? "manga" : "book";
-    const suffix = type === "manga" ? "?source=local" : "";
+      return false;
+    const media =
+      item.media_type ??
+      (category === "audiobooks"
+        ? "audiobook"
+        : category === "manga" ? "manga" : "ebook");
+    const type = media === "ebook" ? "book" : media;
     setRemoving(true);
     try {
-      await api(`/api/library/${type}/${encodeURIComponent(item.id)}${suffix}`, {
+      await api(`/api/library/${type}/${encodeURIComponent(item.id)}`, {
         method: "DELETE",
       });
-      setNotice(t("library_removed", { title }));
+      setNotice(t("library_removed", { title: displayTitle(item) || t("unknown_title") }));
       setRevision((value) => value + 1);
+      return true;
     } catch (error) {
       setNotice(
         t("library_remove_failed", {
           msg: error instanceof Error ? error.message : t("unknown_error"),
         }),
       );
+      return false;
     } finally {
       setRemoving(false);
     }
+  };
+  const openerFor = (item: LibraryItem) => {
+    const id = item.id;
+    if (typeof id !== "number") return undefined;
+    return () => setDetail(id);
   };
   let index = 0;
   const render = (item: LibraryItem) => (
@@ -286,8 +508,9 @@ export function Library({
       item={item}
       index={index++}
       category={category}
-      remove={remove}
+      remove={(item) => void remove(item)}
       removing={removing}
+      open={openerFor(item)}
     />
   );
   const start = Math.max(1, Math.min(page - 3, pages - 6)),
@@ -363,6 +586,15 @@ export function Library({
         )}
         {!loading && grouped.standalone.map(render)}
       </div>
+      {detail != null && (
+        <ItemDetail
+          key={detail}
+          id={detail}
+          onClose={() => setDetail(null)}
+          remove={remove}
+          removing={removing}
+        />
+      )}
       {pages > 1 && (
         <nav
           id="library-pagination"

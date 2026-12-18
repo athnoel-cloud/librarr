@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -13,12 +14,17 @@ import (
 
 	"github.com/JeremiahM37/librarr/internal/config"
 	"github.com/JeremiahM37/librarr/internal/db"
+	"github.com/JeremiahM37/librarr/internal/models"
 	"golang.org/x/crypto/bcrypt"
 )
 
+// bcryptCost is the work factor for new password hashes. Tests lower it to
+// bcrypt.MinCost so they don't spend most of their time hashing.
+var bcryptCost = bcrypt.DefaultCost
+
 // hashPassword hashes a password using bcrypt.
 func hashPassword(password string) (string, error) {
-	bytes, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	bytes, err := bcrypt.GenerateFromPassword([]byte(password), bcryptCost)
 	return string(bytes), err
 }
 
@@ -34,8 +40,36 @@ func hashBackupCode(code string) string {
 	return hex.EncodeToString(h[:])
 }
 
+// oidcLoginPath is where SSO accounts are sent instead of the password form.
+const oidcLoginPath = "/auth/oidc/login"
+
+func isOIDCReady(oidcReady func() bool) bool {
+	return oidcReady != nil && oidcReady()
+}
+
+// localLoginRestricted reports whether password sign-in is limited to local
+// admins. It needs a working OIDC provider (oidcReady); if the provider failed
+// to initialise, local sign-in stays open so nobody is locked out.
+func localLoginRestricted(cfg *config.Config, oidcReady func() bool) bool {
+	return cfg != nil && cfg.LocalAuthDisabled && isOIDCReady(oidcReady)
+}
+
+// writeLoginRefused answers a password sign-in that LOCAL_AUTH_DISABLED or the
+// account's SSO link rules out.
+func writeLoginRefused(w http.ResponseWriter, message string) {
+	writeJSON(w, http.StatusForbidden, map[string]interface{}{
+		"success": false,
+		"error":   message,
+	})
+}
+
+const (
+	msgLocalLoginDisabled = "Password sign-in is disabled. Sign in with SSO."
+	msgAccountUsesSSO     = "This account signs in with SSO."
+)
+
 // handleLogin handles POST /api/login for session-based auth.
-func handleLogin(cfg *config.Config, database *db.DB, sessions *SessionStore) http.HandlerFunc {
+func handleLogin(cfg *config.Config, database *db.DB, sessions *SessionStore, oidcReady func() bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Username string `json:"username"`
@@ -56,11 +90,32 @@ func handleLogin(cfg *config.Config, database *db.DB, sessions *SessionStore) ht
 		if multiUser {
 			// Multi-user login against DB.
 			user, err := database.GetUserByUsername(req.Username)
+
+			// SSO accounts have no password; send them to the provider. This
+			// is a 200 so the UI can read the redirect. It is answered before
+			// any password check, so it does reveal that the username is an
+			// SSO account; that is what lets the form hand them off.
+			if err == nil && user.IsOIDC() && isOIDCReady(oidcReady) {
+				writeJSON(w, http.StatusOK, map[string]interface{}{
+					"success":  false,
+					"error":    msgAccountUsesSSO,
+					"redirect": oidcLoginPath,
+				})
+				return
+			}
+
 			if err != nil || !checkPassword(req.Password, user.PasswordHash) {
 				writeJSON(w, http.StatusUnauthorized, map[string]interface{}{
 					"success": false,
 					"error":   "Invalid credentials",
 				})
+				return
+			}
+
+			// Checked after the password, so whether a password account is
+			// an admin isn't revealed to someone without its password.
+			if localLoginRestricted(cfg, oidcReady) && user.Role != "admin" {
+				writeLoginRefused(w, msgLocalLoginDisabled)
 				return
 			}
 
@@ -146,7 +201,7 @@ func handleLogin(cfg *config.Config, database *db.DB, sessions *SessionStore) ht
 }
 
 // handleLoginTOTP handles POST /api/login/totp — second step of 2FA login.
-func handleLoginTOTP(database *db.DB, sessions *SessionStore) http.HandlerFunc {
+func handleLoginTOTP(cfg *config.Config, database *db.DB, sessions *SessionStore, oidcReady func() bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			SessionPending string `json:"session_pending"`
@@ -175,6 +230,17 @@ func handleLoginTOTP(database *db.DB, sessions *SessionStore) http.HandlerFunc {
 				"success": false,
 				"error":   "User not found",
 			})
+			return
+		}
+
+		// Re-check at the second step: the account may have been linked to
+		// SSO since the pending token was issued.
+		if user.IsOIDC() {
+			writeLoginRefused(w, msgAccountUsesSSO)
+			return
+		}
+		if localLoginRestricted(cfg, oidcReady) && user.Role != "admin" {
+			writeLoginRefused(w, msgLocalLoginDisabled)
 			return
 		}
 
@@ -261,7 +327,9 @@ func callerIsAdmin(r *http.Request, cfg *config.Config, sessions *SessionStore) 
 	return false
 }
 
-func handleRegister(cfg *config.Config, database *db.DB, sessions *SessionStore) http.HandlerFunc {
+// With LOCAL_AUTH_DISABLED only the first-user bootstrap is allowed; everyone
+// else gets an account by signing in with SSO.
+func handleRegister(cfg *config.Config, database *db.DB, sessions *SessionStore, oidcReady func() bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Username   string `json:"username"`
@@ -283,16 +351,24 @@ func handleRegister(cfg *config.Config, database *db.DB, sessions *SessionStore)
 			})
 			return
 		}
-		if len(req.Password) < 6 || len(req.Password) > 72 {
+		if !models.ValidPasswordLength(req.Password) {
 			writeJSON(w, http.StatusBadRequest, map[string]interface{}{
 				"success": false,
-				"error":   "Password must be 6-72 characters",
+				"error":   fmt.Sprintf("Password must be %d-%d characters", models.PasswordMinLength, models.PasswordMaxLength),
 			})
 			return
 		}
 
 		userCount, _ := database.CountUsers()
 		isFirstUser := userCount == 0
+
+		if !isFirstUser && localLoginRestricted(cfg, oidcReady) {
+			writeJSON(w, http.StatusForbidden, map[string]interface{}{
+				"success": false,
+				"error":   "Local accounts are disabled. Sign in with SSO to create an account.",
+			})
+			return
+		}
 
 		role := "user"
 		if isFirstUser {
@@ -403,7 +479,7 @@ func handleRegister(cfg *config.Config, database *db.DB, sessions *SessionStore)
 }
 
 // handleAuthStatus returns the current auth state (are there users? is user logged in? is oidc available?)
-func handleAuthStatus(cfg *config.Config, database *db.DB, sessions *SessionStore) http.HandlerFunc {
+func handleAuthStatus(cfg *config.Config, database *db.DB, sessions *SessionStore, oidcReady func() bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		userCount, _ := database.CountUsers()
 
@@ -412,6 +488,8 @@ func handleAuthStatus(cfg *config.Config, database *db.DB, sessions *SessionStor
 			"has_users":     userCount > 0,
 			"authenticated": false,
 			"oidc_enabled":  false,
+			// false: the UI sends visitors to SSO; admins use /login?local=1.
+			"local_login_enabled": !localLoginRestricted(cfg, oidcReady),
 		}
 
 		// OIDC hints
@@ -442,6 +520,14 @@ func handleAuthStatus(cfg *config.Config, database *db.DB, sessions *SessionStor
 			}
 		}
 
+		// How the signed-in account signs in, so the UI can offer linking
+		// SSO or hide password and TOTP settings.
+		if userID, _ := resp["user_id"].(int64); userID != 0 {
+			if user, err := database.GetUser(userID); err == nil {
+				resp["auth_source"] = user.AuthSource
+			}
+		}
+
 		writeJSON(w, http.StatusOK, resp)
 	}
 }
@@ -463,6 +549,7 @@ func handleListUsers(database *db.DB) http.HandlerFunc {
 			ID          int64  `json:"id"`
 			Username    string `json:"username"`
 			Role        string `json:"role"`
+			AuthSource  string `json:"auth_source"`
 			TOTPEnabled bool   `json:"totp_enabled"`
 			CreatedAt   string `json:"created_at"`
 			LastLogin   string `json:"last_login,omitempty"`
@@ -474,6 +561,7 @@ func handleListUsers(database *db.DB) http.HandlerFunc {
 				ID:          u.ID,
 				Username:    u.Username,
 				Role:        u.Role,
+				AuthSource:  u.AuthSource,
 				TOTPEnabled: u.TOTPEnabled,
 				CreatedAt:   u.CreatedAt.Format(time.RFC3339),
 			}
@@ -522,6 +610,40 @@ func handleUpdateUser(database *db.DB) http.HandlerFunc {
 				"error":   "User not found",
 			})
 			return
+		}
+
+		// Validate everything before writing anything, so a rejected request
+		// leaves the account untouched.
+		if req.Password != "" && !models.ValidPasswordLength(req.Password) {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{
+				"success": false,
+				"error":   fmt.Sprintf("Password must be %d-%d characters", models.PasswordMinLength, models.PasswordMaxLength),
+			})
+			return
+		}
+		if req.Password != "" && user.IsOIDC() {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{
+				"success": false,
+				"error":   "This account signs in through SSO and cannot have a password",
+			})
+			return
+		}
+		if req.Role == "user" && user.Role == "admin" {
+			admins, err := database.CountAdmins()
+			if err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]interface{}{
+					"success": false,
+					"error":   "Failed to update user",
+				})
+				return
+			}
+			if admins <= 1 {
+				writeJSON(w, http.StatusConflict, map[string]interface{}{
+					"success": false,
+					"error":   "Cannot demote the last admin account",
+				})
+				return
+			}
 		}
 
 		if req.Role != "" && (req.Role == "admin" || req.Role == "user") {
@@ -590,10 +712,10 @@ func handleChangeOwnPassword(database *db.DB) http.HandlerFunc {
 			return
 		}
 
-		if len(req.NewPassword) < 6 {
+		if !models.ValidPasswordLength(req.NewPassword) {
 			writeJSON(w, http.StatusBadRequest, map[string]interface{}{
 				"success": false,
-				"error":   "New password must be at least 6 characters",
+				"error":   fmt.Sprintf("Password must be %d-%d characters", models.PasswordMinLength, models.PasswordMaxLength),
 			})
 			return
 		}
@@ -603,6 +725,14 @@ func handleChangeOwnPassword(database *db.DB) http.HandlerFunc {
 			writeJSON(w, http.StatusNotFound, map[string]interface{}{
 				"success": false,
 				"error":   "User not found",
+			})
+			return
+		}
+
+		if user.IsOIDC() {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{
+				"success": false,
+				"error":   "This account signs in through SSO; change your password with your identity provider",
 			})
 			return
 		}
@@ -663,18 +793,8 @@ func handleDeleteUser(database *db.DB) http.HandlerFunc {
 		// userID (id=0), so the self-delete check above does not protect them;
 		// without this guard, a leaked API key (or a misclicked SPA button)
 		// could nuke the only admin.
-		if users, err := database.ListUsers(); err == nil {
-			admins := 0
-			targetIsAdmin := false
-			for _, u := range users {
-				if u.Role == "admin" {
-					admins++
-					if u.ID == id {
-						targetIsAdmin = true
-					}
-				}
-			}
-			if targetIsAdmin && admins <= 1 {
+		if target, err := database.GetUser(id); err == nil && target.Role == "admin" {
+			if admins, err := database.CountAdmins(); err != nil || admins <= 1 {
 				writeJSON(w, http.StatusConflict, map[string]interface{}{
 					"success": false,
 					"error":   "Cannot delete the last admin account",
@@ -696,16 +816,27 @@ func handleDeleteUser(database *db.DB) http.HandlerFunc {
 	}
 }
 
-// handleLogout handles POST /api/logout.
-func handleLogout(sessions *SessionStore, database *db.DB) http.HandlerFunc {
+// handleLogout handles POST /api/logout. For SSO sessions the response
+// carries logout_url, which the UI follows to end the provider's session too;
+// otherwise the provider (or proxy) would sign the browser straight back in.
+func handleLogout(cfg *config.Config, oidcHandler *OIDCHandler, sessions *SessionStore, database *db.DB) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		username, _ := r.Context().Value(ctxUsername).(string)
+		var session *SessionData
 		cookie, err := r.Cookie("librarr_session")
 		if err == nil {
+			session, _ = sessions.Get(cookie.Value)
 			sessions.Delete(cookie.Value)
 		}
+		viaProxy := trustedProxyIdentity(cfg, r) != ""
+
 		database.LogActivity(username, "logout", username, "User logged out")
 		setSessionCookie(w, r, "", -1)
-		writeJSON(w, http.StatusOK, map[string]interface{}{"success": true})
+
+		resp := map[string]interface{}{"success": true}
+		if logoutURL := oidcHandler.providerLogoutURL(cfg, session, viaProxy); logoutURL != "" {
+			resp["logout_url"] = logoutURL
+		}
+		writeJSON(w, http.StatusOK, resp)
 	}
 }

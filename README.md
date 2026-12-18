@@ -8,7 +8,7 @@
 <h3 align="center">The missing *arr for books.</h3>
 
 <p align="center">
-  <a href="https://github.com/JeremiahM37/librarr/actions/workflows/test.yml"><img alt="Build &amp; Test" src="https://github.com/JeremiahM37/librarr/actions/workflows/test.yml/badge.svg"></a>
+  <a href="https://github.com/JeremiahM37/librarr/actions/workflows/cd.yml"><img alt="CI/CD" src="https://github.com/JeremiahM37/librarr/actions/workflows/cd.yml/badge.svg?branch=main"></a>
   <a href="https://github.com/JeremiahM37/librarr/releases"><img alt="Release" src="https://img.shields.io/github/v/release/JeremiahM37/librarr"></a>
   <img alt="Go" src="https://img.shields.io/github/go-mod/go-version/JeremiahM37/librarr">
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-yellow.svg"></a>
@@ -114,7 +114,7 @@ Open `http://localhost:5050` in your browser.
 
 ### Download Management
 
-- **Multiple download clients** -- qBittorrent or Transmission for torrents, plus SABnzbd for Usenet
+- **Multiple download clients** -- qBittorrent, Transmission or rTorrent for torrents, plus SABnzbd for Usenet
 - **Anna's Archive membership fast download** -- optional account secret key uses `/dyn/api/fast_download.json`, with LibGen mirror fallback
 - **Request/approval workflow** -- pending, approved, searching, downloading, completed states with per-request notifications
 - **Scheduled wanted-list searches** -- the scheduler searches every monitored wanted item on an interval, runs its quality profile over the results (match score gates, format rank decides) and grabs the best acceptable release; `POST /api/scheduler/run?wait=1` runs a pass synchronously
@@ -123,7 +123,9 @@ Open `http://localhost:5050` in your browser.
 
 ### Library Management
 
-Without Audiobookshelf or Kavita configured, the library tabs show locally imported items with titles, authors, formats, and file sizes. Local library search matches titles and authors across all pages.
+The library tabs list everything Librarr has imported, with titles, authors, formats, and file sizes. Local library search matches titles and authors across all pages.
+
+With Kavita or Audiobookshelf configured, items they shelve get an **Open in Kavita** or **Open in Audiobookshelf** link. Librarr finds them by path every 15 minutes, and a minute after each import: an item filed under `EBOOK_DIR`, `AUDIOBOOK_DIR` or `MANGA_DIR` is matched to the Kavita series or Audiobookshelf item at the same path relative to that service's library folder, so the containers may mount the library at different paths. When nothing matches an item's own folder, the nearest series in a folder above it is used, since Kavita files a series whose books sit in several folders under the folder they share. A Kavita library folder pointing at a parent or child of Librarr's directory is not matched. Kavita libraries are picked by type (Book and Light Novel for ebooks, the rest for manga) unless `KAVITA_EBOOK_LIBRARY_ID` or `KAVITA_MANGA_LIBRARY_ID` names one (both may name the same library); Audiobookshelf uses `ABS_LIBRARY_ID` and `ABS_EBOOK_LIBRARY_ID`.
 
 - **Auto-import pipeline** -- organize files by author/title, rename on import (configurable pattern), scan into Calibre/Audiobookshelf/Kavita/Komga
 - **Series auto-complete** -- detect gaps in series, search for and download missing books
@@ -132,6 +134,8 @@ Without Audiobookshelf or Kavita configured, the library tabs show locally impor
 - **Tags** -- organize library items with custom tags for filtering and grouping
 - **Series grouping** -- groups related books/volumes in the library view
 - **EPUB verification** -- checks title word overlap to detect wrong-book downloads
+
+Local items get covers from their EPUB or, failing that, from Open Library. Covers are stored in `covers/` beside the database.
 
 ### Notifications and Webhooks
 
@@ -233,7 +237,11 @@ behind TLS.
 | `OIDC_AUTO_CREATE_USERS` | `true` | Auto-create users on first OIDC login |
 | `OIDC_DEFAULT_ROLE` | `user` | Default role for OIDC-created users |
 | `OIDC_PROXY_HEADERS_ENABLED` | `false` | Trust Authentik identity headers from a reverse proxy |
-| `LIBRARR_TRUSTED_PROXIES` | | Comma-separated IPs/CIDRs of your reverse proxy. **Required for `OIDC_PROXY_HEADERS_ENABLED`**; also gates `X-Forwarded-Proto` and `X-Forwarded-For` (rate limiting) |
+| `OIDC_LINK_BY_USERNAME` | `false` | Let an SSO login take over an existing non-admin password account with the same username (see below) |
+| `LOCAL_AUTH_DISABLED` | `false` | Send everyone to SSO; only local admins sign in with a password, at `/login?local=1` |
+| `OIDC_POST_LOGOUT_REDIRECT_URI` | | Where the provider returns the browser after sign-out (e.g. `https://librarr.example.com/`). Must be registered with the provider |
+| `OIDC_LOGOUT_URL` | | Send SSO users here on sign-out instead of the provider's logout endpoint. Proxy-header setups need it, e.g. `/outpost.goauthentik.io/sign_out` |
+| `LIBRARR_TRUSTED_PROXIES` | | Comma-separated IPs/CIDRs of your reverse proxy. **Required for `OIDC_PROXY_HEADERS_ENABLED`**; also gates `X-Forwarded-Proto` |
 | `LIBRARR_SECURE_COOKIES` | `false` | Force the `Secure` flag on the session cookie, for a TLS-terminating tunnel (cloudflared, Tailscale Funnel) that is not declared in `LIBRARR_TRUSTED_PROXIES` |
 
 When `OIDC_PROXY_HEADERS_ENABLED=true` and Librarr sits behind a trusted reverse
@@ -247,19 +255,95 @@ Docker network CIDR). From any other peer they are ignored, and with the list
 empty they are always ignored — Librarr logs a warning at startup and users fall
 back to the "Login with SSO" button. Your proxy must also strip these headers
 from incoming client requests.
-Local logout only clears Librarr's session cookie; if the proxy keeps sending
-the identity header, the next request will sign the browser back in.
+Signing out of Librarr alone only clears its session cookie; while the proxy
+keeps sending the identity header, the next request signs the browser back in.
+Set `OIDC_LOGOUT_URL` to the proxy's sign-out URL (for Authentik,
+`/outpost.goauthentik.io/sign_out`) so signing out ends the proxy session too.
+
+**Account linking.** Each account signs in one way: with a password (optionally
+with TOTP) or with SSO. SSO accounts are matched by the provider's subject
+(`sub`), so renaming a user at the provider doesn't split their account.
+Proxy-header logins carry only a username, so they match by username: renaming
+a user at the provider gives them a new account there.
+
+- A new SSO user gets a new account (with `OIDC_AUTO_CREATE_USERS`).
+- An existing password account is never taken over by an SSO login just
+  because the username matches. Its owner signs in with the password and links
+  it under **Settings > Account > Sign-in method**. That works for admins too.
+  Linking removes the password and TOTP, and ends the account's other sessions.
+  E-readers using the OPDS feed sign in with that password, so they stop
+  working; SSO accounts can't use OPDS.
+- `OIDC_LINK_BY_USERNAME=true` instead converts a non-admin password account
+  on the first SSO login with the same username, and binds the SSO identity to
+  an account the proxy created (those know only a username). The username can come from
+  claims a user may be able to edit at the provider (`preferred_username`,
+  `email`, `name`), so turn it on only while migrating, then off. Admin
+  accounts are never linked this way.
+- On a fresh install, register the admin account first: SSO sign-in is refused
+  until an admin exists.
+
+**Recovering an account.** `librarr reset-password <username>` sets a new
+password from the server's shell, for example
+`docker exec -it librarr librarr reset-password admin`. For an SSO account,
+add `--unlink-sso` to turn it back into a password account, for instance when
+the identity provider is down. The last admin can't be demoted or deleted.
+
+**Upgrading from a version without account linking.** Accounts that SSO
+created earlier become password accounts with an unknown random password, so
+their SSO logins are refused until they are linked:
+
+1. If the admin account was created by SSO, run
+   `librarr reset-password <admin>` and sign in with that password. Link it
+   to SSO under Settings > Account if you want.
+2. For the other users, either set `OIDC_LINK_BY_USERNAME=true` until they
+   have all signed in once with SSO, or set each a password under Users so
+   they can sign in and link their own account.
+
+**SSO-only sign-in.** With `LOCAL_AUTH_DISABLED=true` the login page goes
+straight to the identity provider. Password sign-in and registration are
+refused for everyone except local admins, who sign in at `/login?local=1`. The
+first-run admin account can still be registered. Librarr tries to reach the
+provider up to three times at startup, five seconds apart (configuration
+errors such as a wrong issuer are not retried). If it still can't, local
+sign-in stays enabled until the next restart, so you are not locked out. When
+the provider starts alongside Librarr, start it first (in Compose,
+`depends_on` with a health check).
+Non-admin password accounts can no longer sign in to link themselves, so have
+them link first, or migrate them with `OIDC_LINK_BY_USERNAME`.
+
+The setting covers the web login only. Password accounts can still use the
+OPDS feed (`/opds`) with their password, so existing e-readers keep working.
+SSO accounts have no password, so they can't sign in to OPDS; e-readers
+can't go through an SSO login.
+
+**Signing out.** Signing out of an SSO account also ends the session at the
+identity provider, when it advertises an `end_session_endpoint` (Authentik,
+Keycloak, Authelia and most others do). Set `OIDC_POST_LOGOUT_REDIRECT_URI` to
+come back to Librarr afterwards; without it, the provider shows its own
+signed-out page. `OIDC_LOGOUT_URL` overrides the provider's endpoint. Local
+admins signing out stay in Librarr. After signing out, the login page waits for
+a click instead of redirecting to the provider, so a provider that couldn't end
+its session doesn't silently sign you back in.
 
 ### Download Clients
 
-Librarr sends torrents to **either qBittorrent or Transmission**. Configure one,
+Librarr sends torrents to **qBittorrent, Transmission or rTorrent**. Configure one,
 or configure both and choose with `TORRENT_CLIENT`. The category/save-path
-settings below apply to both (Transmission uses the category as a torrent label,
-which requires Transmission 3.0+).
+settings below apply to all of them (Transmission uses the category as a torrent
+label, which requires Transmission 3.0+; rTorrent stores it in `d.custom1`, shown as
+the label in ruTorrent).
+
+**rTorrent notes.** Downloads go to `RTORRENT_DIRECTORY`, or rTorrent's own
+`directory.default` when it is empty; `QB_*_SAVE_PATH` is not used. Each torrent's
+path is read from rTorrent at import time, so finished downloads can be moved, but
+the folder a torrent finishes in must be mounted in Librarr at `INCOMING_DIR` (or
+`QB_AUDIOBOOK_SAVE_PATH` / `MANGA_INCOMING_DIR`). To keep seeding, set
+`REMOVE_TORRENT_AFTER_IMPORT=false` with `IMPORT_MODE=hardlink`. rTorrent's API cannot
+delete data, so removing a torrent with its files deletes them through that mount.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `TORRENT_CLIENT` | | Active torrent backend when both are configured: empty (auto, qBittorrent preferred), `qbittorrent`, or `transmission` |
+| `TORRENT_CLIENT` | | Active torrent backend when both are configured: empty (auto, qBittorrent preferred), `qbittorrent`, `transmission`, or `rtorrent` |
 | `QB_URL` | | qBittorrent Web UI URL |
 | `QB_USER` | `admin` | qBittorrent username |
 | `QB_PASS` | | qBittorrent password |
@@ -274,6 +358,10 @@ which requires Transmission 3.0+).
 | `TRANSMISSION_URL` | | Transmission RPC URL (e.g. `http://transmission:9091`) |
 | `TRANSMISSION_USER` | | Transmission RPC username (optional — only if RPC auth is enabled) |
 | `TRANSMISSION_PASS` | | Transmission RPC password (optional) |
+| `RTORRENT_URL` | | rTorrent XML-RPC URL over HTTP, e.g. `http://rutorrent/RPC2` (no path means `/RPC2`) |
+| `RTORRENT_USER` | | HTTP basic auth username (optional) |
+| `RTORRENT_PASS` | | HTTP basic auth password (optional) |
+| `RTORRENT_DIRECTORY` | | Download directory (optional; empty uses rTorrent's `directory.default`) |
 | `SABNZBD_URL` | | SABnzbd URL |
 | `SABNZBD_API_KEY` | | SABnzbd API key |
 | `SABNZBD_CATEGORY` | `librarr` | NZB download category |
@@ -327,10 +415,11 @@ which requires Transmission 3.0+).
 | `KAVITA_URL` | | Kavita server URL |
 | `KAVITA_USER` | | Kavita username |
 | `KAVITA_PASS` | | Kavita password |
+| `KAVITA_API_KEY` | | Kavita auth key (Kavita 0.8.9+), used instead of `KAVITA_USER` and `KAVITA_PASS`. Library scans need a key from an admin account |
 | `KAVITA_LIBRARY_PATH` | | Kavita ebook library path |
 | `KAVITA_MANGA_LIBRARY_PATH` | | Kavita manga library path |
-| `KAVITA_EBOOK_LIBRARY_ID` | | Kavita library to scan after an ebook import (blank = all) |
-| `KAVITA_MANGA_LIBRARY_ID` | | Kavita library to scan after a manga import (blank = all) |
+| `KAVITA_EBOOK_LIBRARY_ID` | | Kavita library to scan after an ebook import and to link ebooks to (blank = scan all, link by library type) |
+| `KAVITA_MANGA_LIBRARY_ID` | | Kavita library to scan after a manga import and to link manga to (blank = scan all, link by library type) |
 | `KAVITA_PUBLIC_URL` | | Kavita URL for external links |
 | `ABS_URL` | | Audiobookshelf server URL |
 | `ABS_TOKEN` | | Audiobookshelf API token |
@@ -455,6 +544,8 @@ Legacy per-source env vars (e.g. `PROWLARR_URL` and other per-driver overrides) 
 | `AUTHOR_CHECK_INTERVAL_DAYS` | `7` | Default check interval for newly followed authors |
 | `AUTHOR_MONITOR_AUTO_ADD` | `true` | Put newly found works on the wanted list (otherwise only notify) |
 | `OPENLIBRARY_URL` | `https://openlibrary.org` | Open Library origin used by the author monitor |
+| `COVER_LOOKUP_ENABLED` | `true` | Look up covers on Open Library for search results and library items that have none. `false` sends no cover requests; library items still get covers embedded in their EPUBs |
+| `OPENLIBRARY_CONTACT` | (empty) | Email or phone number added to the User-Agent of cover lookups. Open Library then allows 3 searches a second instead of 1 |
 
 ### Wanted List & Quality Profiles
 
@@ -553,12 +644,9 @@ different format); that is what the UI's **Download anyway** button sends.
 | GET | `/api/stats` | Library statistics |
 | GET | `/api/activity` | Recent activity log |
 
-Removing a local library item preserves the file on disk and returns linked
-wanted entries to missing. Local ebooks, audiobooks, and manga all offer a
-confirmation before removal. Manga displayed from Kavita is managed through
-the **Open in Kavita** link; its series IDs are not Librarr item IDs. If Kavita
-is configured, API callers removing a local manga record must explicitly pass
-`?source=local` with the Librarr item ID.
+Removing a library item preserves the file on disk and returns linked
+wanted entries to missing. Every tab offers a confirmation before removal.
+Kavita and Audiobookshelf are left alone; what they shelve is managed there.
 
 ### Requests
 
@@ -725,6 +813,7 @@ arrive by other routes are linked on the next pass by title and author.
 | POST | `/api/test/prowlarr` | Test Prowlarr connection |
 | POST | `/api/test/qbittorrent` | Test qBittorrent connection |
 | POST | `/api/test/transmission` | Test Transmission connection |
+| POST | `/api/test/rtorrent` | Test rTorrent connection |
 | POST | `/api/test/audiobookshelf` | Test Audiobookshelf connection |
 | POST | `/api/test/kavita` | Test Kavita connection |
 | POST | `/api/test/sabnzbd` | Test SABnzbd connection |
@@ -868,14 +957,14 @@ internal/
     ratelimit.go                Per-source rate limiting
     router.go                   Route registration
   search/                       Search source implementations
-  download/                     Download manager (qBit, Transmission, Deluge, SABnzbd)
+  download/                     Download manager (qBit, Transmission, rTorrent, Deluge, SABnzbd)
   organize/                     Post-download file organization + library import
   metadata/                     Open Library metadata enrichment
   scheduler/                    Background scheduler, series detector, author monitor
   webhook/                      Webhook sender (Discord + generic)
   torznab/                      Torznab/Newznab API handler
 web/
-  index.html                    Single-page web UI (Tailwind CSS)
+  ui/                           React + TypeScript web UI source (built into web/static/react)
 Dockerfile                      Multi-stage Alpine build
 .goreleaser.yml                 Cross-platform release builds
 ```

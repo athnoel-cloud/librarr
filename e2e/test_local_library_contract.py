@@ -183,3 +183,224 @@ def test_manga_import_to_library_and_remove(local_app, page):
     expect(page.locator("#library-empty")).to_be_visible()
     assert page.request.get(local_app["base"] + "/api/library/manga").json()["total"] == 0
     assert imported.read_bytes() == original
+
+
+def _open_library(local_app, page, category):
+    page.goto(local_app["base"], wait_until="networkidle")
+    page.locator('[data-action="switchTab"][data-arg="library"]').click()
+    page.locator(f'[data-library-tab="{category}"]').click()
+
+
+def _insert_item(local_app, title, media, cover_file=""):
+    with sqlite3.connect(local_app["data"] / "librarr.db") as conn:
+        cur = conn.execute(
+            "INSERT INTO library_items (title,author,media_type,file_format,file_size,added_at,cover_file) VALUES (?,?,?,?,?,?,?)",
+            (title, "Cover Author", media, "epub" if media == "ebook" else "m4b", 1024, 1, cover_file),
+        )
+        return cur.lastrowid
+
+
+def _write_cover(local_app, item_id):
+    covers = local_app["data"] / "covers"
+    covers.mkdir(exist_ok=True)
+    (covers / f"{item_id}.png").write_bytes(TINY_IMG)
+
+
+def _card(page, title):
+    return page.locator("#library-results article").filter(
+        has=page.get_by_role("heading", name=title, exact=True))
+
+
+@pytest.mark.parametrize("category,media", [("ebooks", "ebook"), ("audiobooks", "audiobook")])
+def test_local_item_with_cover_shows_image(local_app, page, category, media):
+    title = f"Covered {media}"
+    item_id = _insert_item(local_app, title, media)
+    with sqlite3.connect(local_app["data"] / "librarr.db") as conn:
+        conn.execute("UPDATE library_items SET cover_file=? WHERE id=?", (f"{item_id}.png", item_id))
+    _write_cover(local_app, item_id)
+    _open_library(local_app, page, category)
+    card = _card(page, title)
+    expect(card).to_be_visible()
+    img = card.locator("img")
+    expect(img).to_have_count(1)
+    page.wait_for_function("el => el.complete && el.naturalWidth > 0", arg=img.element_handle())
+    expect(card.locator("[data-cover-fallback]")).to_have_count(0)
+
+
+def test_local_item_without_cover_keeps_fallback(local_app, page):
+    _insert_item(local_app, "Plain ebook", "ebook")
+    _open_library(local_app, page, "ebooks")
+    card = _card(page, "Plain ebook")
+    expect(card.locator("[data-cover-fallback]")).to_have_text("PE")
+    expect(card.locator("img")).to_have_count(0)
+
+
+def test_missing_cover_file_falls_back(local_app, page):
+    item_id = _insert_item(local_app, "Lost cover", "ebook")
+    with sqlite3.connect(local_app["data"] / "librarr.db") as conn:
+        conn.execute("UPDATE library_items SET cover_file=? WHERE id=?", (f"{item_id}.png", item_id))
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    _open_library(local_app, page, "ebooks")
+    card = _card(page, "Lost cover")
+    expect(card.locator("[data-cover-fallback]")).to_be_visible()
+    expect(card.locator("img")).to_have_count(0)
+    assert errors == []
+
+
+def test_saved_cover_works_when_open_library_unreachable(local_app, page):
+    # The fixture points Open Library at a dead port, so any outside call fails.
+    item_id = _insert_item(local_app, "Offline cover", "ebook")
+    with sqlite3.connect(local_app["data"] / "librarr.db") as conn:
+        conn.execute("UPDATE library_items SET cover_file=? WHERE id=?", (f"{item_id}.png", item_id))
+    _write_cover(local_app, item_id)
+    outside = []
+    page.on("request", lambda r: outside.append(r.url)
+            if not r.url.startswith(local_app["base"]) else None)
+    _open_library(local_app, page, "ebooks")
+    img = _card(page, "Offline cover").locator("img")
+    page.wait_for_function("el => el.complete && el.naturalWidth > 0", arg=img.element_handle())
+    assert outside == []
+
+
+@pytest.fixture()
+def keyed_app(stub_server, librarr_binary, tmp_path_factory, monkeypatch):
+    monkeypatch.setenv("API_KEY", "cover-key")
+    yield from app_fixture.__wrapped__(
+        stub_server, {"url": "", "scan_calls": []}, librarr_binary, tmp_path_factory
+    )
+
+
+def test_cover_loads_with_api_key_login(keyed_app, page):
+    item_id = _insert_item(keyed_app, "Keyed cover", "ebook")
+    with sqlite3.connect(keyed_app["data"] / "librarr.db") as conn:
+        conn.execute("UPDATE library_items SET cover_file=? WHERE id=?", (f"{item_id}.png", item_id))
+    _write_cover(keyed_app, item_id)
+    page.add_init_script('localStorage.setItem("librarr_apikey","cover-key")')
+    _open_library(keyed_app, page, "ebooks")
+    card = _card(page, "Keyed cover")
+    img = card.locator("img")
+    expect(img).to_have_count(1)
+    page.wait_for_function("el => el.complete && el.naturalWidth > 0", arg=img.element_handle())
+    expect(card.locator("[data-cover-fallback]")).to_have_count(0)
+
+
+def test_external_cover_url_is_unchanged(local_app, page):
+    page.add_init_script('localStorage.setItem("librarr_apikey","some-key")')
+    # https: the page CSP only allows plain-http images from configured origins.
+    url = "https://abs.example/api/items/1/cover"
+    page.route("**/api/library/audiobooks*", lambda route: route.fulfill(json={
+        "items": [{"id": 1, "title": "Shelf book", "author": "A", "cover_url": url}],
+        "total": 1,
+    }))
+    page.route("https://abs.example/**", lambda route: route.fulfill(body=TINY_IMG, content_type="image/png"))
+    _open_library(local_app, page, "audiobooks")
+    expect(_card(page, "Shelf book").locator("img")).to_have_attribute("src", url)
+
+
+def _insert_file_item(local_app, title, media="ebook"):
+    path = local_app["books_dir"] / f"{title}.epub"
+    path.write_bytes(b"detail view file")
+    with sqlite3.connect(local_app["data"] / "librarr.db") as conn:
+        cur = conn.execute(
+            "INSERT INTO library_items (title,author,media_type,file_format,file_size,file_path,source,added_at) VALUES (?,?,?,?,?,?,?,?)",
+            (title, "Detail Author", media, "epub", 2097152, str(path), "gutenberg", 1700000000),
+        )
+        item_id = cur.lastrowid
+        tag_id = conn.execute("INSERT INTO tags (name,color) VALUES (?,?)", (f"{title} tag", "#22c55e")).lastrowid
+        conn.execute("INSERT INTO item_tags (item_id,tag_id) VALUES (?,?)", (item_id, tag_id))
+    return item_id, path
+
+
+@pytest.mark.parametrize("mobile", [False, True])
+def test_local_item_detail_shows_file_and_tags(local_app, page, mobile):
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    _, path = _insert_file_item(local_app, "Detail book")
+    _open_library(local_app, page, "ebooks")
+    if mobile:
+        page.set_viewport_size({"width": 390, "height": 844})
+    _card(page, "Detail book").get_by_role("button", name="Detail book").click()
+    detail = page.locator("#library-item-detail")
+    expect(detail).to_be_visible()
+    expect(detail.get_by_role("heading", name="Detail book")).to_be_visible()
+    expect(detail).to_contain_text("Detail Author")
+    expect(detail).to_contain_text("EPUB")
+    expect(detail).to_contain_text("2.0 MB")
+    expect(detail).to_contain_text("gutenberg")
+    expect(detail).to_contain_text(str(path))
+    expect(detail.locator("li")).to_have_text(["Detail book tag"])
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    with page.expect_download() as info:
+        detail.get_by_role("link", name="Download file").click()
+    assert info.value.suggested_filename == "Detail book.epub"
+    assert Path(info.value.path()).read_bytes() == b"detail view file"
+    page.keyboard.press("Escape")
+    expect(detail).to_have_count(0)
+    assert errors == []
+
+
+def test_local_item_detail_remove_closes_and_keeps_file(local_app, page):
+    _, path = _insert_file_item(local_app, "Removable detail")
+    _open_library(local_app, page, "ebooks")
+    _card(page, "Removable detail").get_by_role("button", name="Removable detail").click()
+    detail = page.locator("#library-item-detail")
+    page.once("dialog", lambda dialog: dialog.dismiss())
+    detail.get_by_role("button", name="Remove from library").click()
+    expect(detail).to_be_visible()
+    page.once("dialog", lambda dialog: dialog.accept())
+    detail.get_by_role("button", name="Remove from library").click()
+    expect(detail).to_have_count(0)
+    expect(_card(page, "Removable detail")).to_have_count(0)
+    assert path.read_bytes() == b"detail view file"
+
+
+def test_kavita_linked_ebook_stays_a_local_record(local_app, page):
+    item_id, _ = _insert_file_item(local_app, "Shelved in Kavita", "ebook")
+    link = "https://kavita.example/library/1/series/5"
+
+    def with_link(route):
+        response = route.fetch()
+        body = response.json()
+        for item in body.get("items", [body]):
+            if item.get("id") == item_id:
+                item["kavita_url"] = link
+        route.fulfill(response=response, json=body)
+
+    page.route("**/api/library?*", with_link)
+    page.route(f"**/api/library/{item_id}", with_link)
+    _open_library(local_app, page, "ebooks")
+    card = _card(page, "Shelved in Kavita")
+    expect(card.get_by_role("link", name="Open in Kavita")).to_have_attribute("href", link)
+    expect(card.locator('[data-action="deleteLibraryItem"]')).to_have_count(1)
+    card.get_by_role("button", name="Shelved in Kavita").click()
+    detail = page.locator("#library-item-detail")
+    expect(detail.get_by_role("link", name="Open in Kavita")).to_have_attribute("href", link)
+    expect(detail.get_by_role("link", name="Download file")).to_be_visible()
+    expect(detail.get_by_role("button", name="Remove from library")).to_be_visible()
+
+
+def test_abs_linked_audiobook_stays_a_local_record(local_app, page):
+    item_id, _ = _insert_file_item(local_app, "Shelved in ABS", "audiobook")
+    link = "https://abs.example/item/li_both"
+
+    def with_link(route):
+        response = route.fetch()
+        body = response.json()
+        for item in body.get("items", [body]):
+            if item.get("id") == item_id:
+                item["abs_url"] = link
+        route.fulfill(response=response, json=body)
+
+    page.route("**/api/library/audiobooks*", with_link)
+    page.route(f"**/api/library/{item_id}", with_link)
+    _open_library(local_app, page, "audiobooks")
+    card = _card(page, "Shelved in ABS")
+    # The card's own link stays clickable above the card-wide detail target.
+    card.get_by_role("link", name="Open in Audiobookshelf").click(trial=True)
+    expect(card.locator('[data-action="deleteLibraryItem"]')).to_have_count(1)
+    card.get_by_role("button", name="Shelved in ABS").click()
+    detail = page.locator("#library-item-detail")
+    expect(detail.get_by_role("link", name="Open in Audiobookshelf")).to_have_attribute("href", link)
+    expect(detail.get_by_role("link", name="Download file")).to_be_visible()
+    expect(detail.get_by_role("button", name="Remove from library")).to_be_visible()

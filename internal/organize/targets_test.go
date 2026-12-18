@@ -192,6 +192,53 @@ func TestImportManga_TriggersUsableKavitaScan(t *testing.T) {
 	}
 }
 
+// TestScanKavita_Authentication — an auth key is sent directly and takes
+// priority over a username and password, which still work without one.
+func TestScanKavita_Authentication(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		apiKey     string
+		wantLogins int
+		wantHeader string
+		wantValue  string
+	}{
+		{"auth key skips login", "kavita-key", 0, "x-api-key", "kavita-key"},
+		{"password falls back to login", "", 1, "Authorization", "Bearer jwt-123"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			logins := 0
+			var scan http.Header
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				if r.URL.Path == "/api/Account/login" {
+					logins++
+					io.WriteString(w, `{"token":"jwt-123"}`)
+					return
+				}
+				scan = r.Header.Clone()
+			}))
+			defer srv.Close()
+
+			cfg := &config.Config{KavitaURL: srv.URL, KavitaUser: "u", KavitaPass: "p", KavitaAPIKey: tc.apiKey}
+			NewLibraryTargets(cfg).scanKavita("")
+
+			mu.Lock()
+			defer mu.Unlock()
+			if logins != tc.wantLogins {
+				t.Errorf("logins = %d, want %d", logins, tc.wantLogins)
+			}
+			if scan == nil {
+				t.Fatal("no scan request received")
+			}
+			if got := scan.Get(tc.wantHeader); got != tc.wantValue {
+				t.Errorf("%s = %q, want %q", tc.wantHeader, got, tc.wantValue)
+			}
+		})
+	}
+}
+
 // TestKavitaLibraryIDIsEscaped — an ID is user-supplied config and must not be
 // able to smuggle extra query parameters into the scan URL.
 func TestKavitaLibraryIDIsEscaped(t *testing.T) {
@@ -218,6 +265,7 @@ func TestScanKavita_SkipsWhenUnconfigured(t *testing.T) {
 	}{
 		{"nothing set", &config.Config{}},
 		{"url only", &config.Config{KavitaURL: "http://kavita:5000"}},
+		{"auth key, no url", &config.Config{KavitaAPIKey: "key"}},
 		{"url and user, no password", &config.Config{KavitaURL: "http://kavita:5000", KavitaUser: "u"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -244,5 +292,121 @@ func TestImportAudiobook_SkipsWhenUnconfigured(t *testing.T) {
 			lt := &LibraryTargets{cfg: tc.cfg}
 			lt.ImportAudiobook()
 		})
+	}
+}
+
+// TestImportManga_KavitaGroupsVolumesAndHandlesFolders — volumes of one series
+// share a folder, and a directory import copies its files rather than failing.
+func TestImportManga_KavitaGroupsVolumesAndHandlesFolders(t *testing.T) {
+	kavita := t.TempDir()
+	lt := NewLibraryTargets(&config.Config{KavitaMangaLibraryPath: kavita})
+
+	folder := t.TempDir()
+	for _, name := range []string{"v01.cbz", "v02.cbz"} {
+		if err := os.WriteFile(filepath.Join(folder, name), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lt.ImportManga(folder, "Some Series v01-02 (2020)")
+
+	for _, name := range []string{"v01.cbz", "v02.cbz"} {
+		if _, err := os.Stat(filepath.Join(kavita, "Some Series", name)); err != nil {
+			t.Errorf("%s missing: %v", name, err)
+		}
+	}
+}
+
+// TestKavitaCopies_StayInsideTheLibrary — titles come from torrent names and
+// import requests, so they must not be able to place files outside the library.
+func TestKavitaCopies_StayInsideTheLibrary(t *testing.T) {
+	base := t.TempDir()
+	root := filepath.Join(base, "library")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(t.TempDir(), "book.epub")
+	if err := os.WriteFile(src, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	lt := NewLibraryTargets(&config.Config{KavitaLibraryPath: root, KavitaMangaLibraryPath: root})
+
+	lt.ImportEbook(src, "../../escaped", "../../escaped")
+	lt.ImportManga(src, "../../escaped")
+
+	entries, err := os.ReadDir(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "library" {
+		t.Fatalf("files escaped the library: %v", entries)
+	}
+}
+
+// Pointing KAVITA_LIBRARY_PATH at EBOOK_DIR is a natural setup: Kavita reads
+// the organized library directly. The Kavita copy then targets the organized
+// file itself, and opening it for writing used to truncate the book to zero
+// bytes — and, in hardlink mode, the seeding torrent's copy with it.
+func TestImportEbookIntoOwnFolderKeepsTheBook(t *testing.T) {
+	ebooks := t.TempDir()
+	dir := filepath.Join(ebooks, "Jane Doe", "A Book")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	book := filepath.Join(dir, "A Book.epub")
+	if err := os.WriteFile(book, []byte("book payload"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	lt := NewLibraryTargets(&config.Config{EbookDir: ebooks, KavitaLibraryPath: ebooks})
+	lt.ImportEbook(book, "A Book", "Jane Doe")
+
+	got, err := os.ReadFile(book)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "book payload" {
+		t.Fatalf("book contents = %q after Kavita import, want unchanged", got)
+	}
+}
+
+// Hardlink mode used to remove an existing destination before relinking. When
+// the destination is the source itself, that deleted the book: an import of a
+// file already in its organized place, such as a manual re-import.
+func TestOrganizeEbookOntoItselfKeepsTheBook(t *testing.T) {
+	for _, mode := range []string{config.ImportModeHardlink, config.ImportModeCopy, config.ImportModeMove} {
+		t.Run(mode, func(t *testing.T) {
+			ebooks := t.TempDir()
+			book := filepath.Join(ebooks, "Jane Doe", "A Book", "A Book.epub")
+			if err := os.MkdirAll(filepath.Dir(book), 0755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(book, []byte("book payload"), 0644); err != nil {
+				t.Fatal(err)
+			}
+
+			o := NewOrganizer(&config.Config{FileOrgEnabled: true, EbookDir: ebooks, ImportMode: mode})
+			dest, err := o.OrganizeEbook(book, "A Book", "Jane Doe")
+			if err != nil || dest != book {
+				t.Fatalf("OrganizeEbook = %q, %v; want %q", dest, err, book)
+			}
+			got, err := os.ReadFile(book)
+			if err != nil || string(got) != "book payload" {
+				t.Fatalf("book after organizing onto itself = %q, %v; want unchanged", got, err)
+			}
+		})
+	}
+}
+
+// TestImports_RunAfterImportHook — every import tells the link sync to look
+// for the new item once the libraries have been asked to scan.
+func TestImports_RunAfterImportHook(t *testing.T) {
+	calls := 0
+	lt := &LibraryTargets{cfg: &config.Config{}}
+	lt.SetAfterImport(func() { calls++ })
+	lt.ImportEbook(filepath.Join(t.TempDir(), "book.epub"), "T", "A")
+	lt.ImportAudiobook()
+	lt.ImportManga(filepath.Join(t.TempDir(), "series"), "S")
+	if calls != 3 {
+		t.Errorf("after-import hook ran %d times, want 3", calls)
 	}
 }

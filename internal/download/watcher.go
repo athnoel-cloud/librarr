@@ -103,7 +103,7 @@ func (w *Watcher) checkCompleted() {
 			continue
 		}
 		for _, t := range torrents {
-			if t.Progress < 1.0 {
+			if !readyForImport(t) {
 				continue
 			}
 
@@ -141,6 +141,20 @@ func (w *Watcher) ImportState(hash string) (ImportState, bool) {
 
 func (w *Watcher) setImportState(hash, state, detail string) {
 	w.importStates.Store(hash, ImportState{State: state, Detail: detail, Since: time.Now()})
+}
+
+// readyForImport reports whether a torrent's files are complete on disk.
+// Progress alone is not enough: during a recheck qBittorrent keeps reporting
+// the last known progress while the files may be truncated or missing.
+func readyForImport(t TorrentInfo) bool {
+	if t.Progress < 1.0 {
+		return false
+	}
+	switch {
+	case strings.HasPrefix(t.State, "checking"), t.State == "moving", t.State == "missingFiles":
+		return false
+	}
+	return true
 }
 
 func (w *Watcher) importTorrent(t TorrentInfo, mediaType string) {
@@ -492,10 +506,20 @@ func (w *Watcher) importEbook(t TorrentInfo, savePath, source string) (bool, err
 		return false, fmt.Errorf("%w: no ebook files found at %s", errTorrentContentPending, savePath)
 	}
 
+	// A zero-byte book is a file the client has created but not yet written,
+	// e.g. while it re-verifies a torrent. Reading it would yield no embedded
+	// metadata and import an empty file, so wait for the next poll.
+	for _, bf := range bookFiles {
+		if fi, err := os.Stat(bf); err == nil && fi.Size() == 0 {
+			return false, fmt.Errorf("%w: %s is empty", errTorrentContentPending, bf)
+		}
+	}
+
+	allMetadata := organize.ExtractEbookMetadataSet(bookFiles)
 	organizer := w.organizerFor(source)
 	inLibrary := true
 	for _, bf := range bookFiles {
-		metadata := organize.ExtractEbookMetadata(bf)
+		metadata := allMetadata[bf]
 		title := firstNonEmpty(metadata.Title, t.Name)
 		author := metadata.Author
 		destPath, err := organizer.OrganizeEbook(bf, title, author)
@@ -514,7 +538,7 @@ func (w *Watcher) importEbook(t TorrentInfo, savePath, source string) (bool, err
 
 		// Import to external libraries.
 		if inserted && w.targets != nil {
-			w.targets.ImportEbook(destPath, t.Name, author)
+			w.targets.ImportEbook(destPath, title, author)
 		}
 	}
 

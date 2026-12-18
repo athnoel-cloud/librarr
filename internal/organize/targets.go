@@ -2,6 +2,7 @@ package organize
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -11,15 +12,19 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/JeremiahM37/librarr/internal/config"
+	"github.com/JeremiahM37/librarr/internal/links"
 )
 
 // LibraryTargets handles importing organized files into external libraries.
 type LibraryTargets struct {
 	cfg    *config.Config
 	client *http.Client
+	// afterImport runs once an import has been handed to the libraries.
+	afterImport atomic.Pointer[func()]
 }
 
 // NewLibraryTargets creates a new library targets handler.
@@ -32,27 +37,51 @@ func NewLibraryTargets(cfg *config.Config) *LibraryTargets {
 	}
 }
 
-// ImportEbook copies to Calibre library and triggers scans on ABS and Kavita.
+// SetAfterImport sets a function to run after every import, once the
+// libraries have been asked to scan.
+func (lt *LibraryTargets) SetAfterImport(fn func()) {
+	lt.afterImport.Store(&fn)
+}
+
+func (lt *LibraryTargets) imported() {
+	if fn := lt.afterImport.Load(); fn != nil && *fn != nil {
+		(*fn)()
+	}
+}
+
+// ImportEbook copies to the Calibre and Kavita libraries and triggers scans on
+// ABS and Kavita. This is the only place ebooks are copied to them. Pass the
+// title the file was organized under, so the libraries agree. A missing author
+// is read from the EPUB, as OrganizeEbook does.
 func (lt *LibraryTargets) ImportEbook(filePath, title, author string) {
+	if author == "" && strings.HasSuffix(strings.ToLower(filePath), ".epub") {
+		if meta, err := ExtractEPUBMeta(filePath); err == nil {
+			author = meta.Author
+		}
+	}
 	lt.copyToCalibre(filePath, title, author)
 	lt.copyToKavitaEbook(filePath, title, author)
 	lt.scanABSEbookLibrary()
 	// Issue #98: ebooks landing in a Kavita library folder stayed invisible
 	// until someone scanned by hand — only manga ever asked Kavita to look.
 	lt.scanKavita(lt.cfg.KavitaEbookLibraryID)
+	lt.imported()
 }
 
 // ImportAudiobook triggers ABS library scan.
 func (lt *LibraryTargets) ImportAudiobook() {
 	lt.scanABSAudiobookLibrary()
+	lt.imported()
 }
 
-// ImportManga copies to Kavita and Komga manga libraries and triggers scans.
+// ImportManga copies to Kavita and Komga manga libraries and triggers scans. This
+// is the only place manga is copied to them. filePath may be a directory.
 func (lt *LibraryTargets) ImportManga(filePath, seriesTitle string) {
 	lt.copyToKavitaManga(filePath, seriesTitle)
 	lt.scanKavita(lt.cfg.KavitaMangaLibraryID)
 	lt.copyToKomga(filePath, seriesTitle)
 	lt.scanKomga()
+	lt.imported()
 }
 
 // copyToCalibre copies an ebook to the Calibre library directory.
@@ -87,7 +116,11 @@ func (lt *LibraryTargets) copyToKavitaEbook(filePath, title, author string) {
 		author = "Unknown"
 	}
 
-	destDir := filepath.Join(lt.cfg.KavitaLibraryPath, sanitizePath(author, 80), sanitizePath(title, 80))
+	destDir, err := joinUnder(lt.cfg.KavitaLibraryPath, filepath.Join(sanitizePath(author, 80), sanitizePath(title, 80)))
+	if err != nil {
+		slog.Error("kavita ebook path rejected", "error", err)
+		return
+	}
 	if err := os.MkdirAll(destDir, 0755); err != nil {
 		slog.Error("create kavita ebook dir failed", "error", err)
 		return
@@ -112,18 +145,38 @@ func (lt *LibraryTargets) copyToKavitaManga(filePath, seriesTitle string) {
 	if rel, err := filepath.Rel(lt.cfg.KavitaMangaLibraryPath, filePath); err == nil && !strings.HasPrefix(rel, "..") {
 		return
 	}
-	destDir := filepath.Join(lt.cfg.KavitaMangaLibraryPath, sanitizePath(seriesTitle, 80))
+	// The same series folder OrganizeManga uses, so volumes stay together.
+	destDir, err := joinUnder(lt.cfg.KavitaMangaLibraryPath, cleanSeriesTitle(seriesTitle))
+	if err != nil {
+		slog.Error("kavita manga path rejected", "error", err)
+		return
+	}
 	if err := os.MkdirAll(destDir, 0755); err != nil {
 		slog.Error("create kavita manga dir failed", "error", err)
 		return
 	}
 
-	destPath := filepath.Join(destDir, filepath.Base(filePath))
-	if err := copyFile(filePath, destPath); err != nil {
-		slog.Error("copy to kavita manga library failed", "error", err)
-		return
+	sources := []string{filePath}
+	if info, err := os.Stat(filePath); err == nil && info.IsDir() {
+		entries, err := os.ReadDir(filePath)
+		if err != nil {
+			slog.Error("read manga folder failed", "error", err)
+			return
+		}
+		sources = sources[:0]
+		for _, entry := range entries {
+			if !entry.IsDir() {
+				sources = append(sources, filepath.Join(filePath, entry.Name()))
+			}
+		}
 	}
-	slog.Info("copied to kavita manga library", "path", destPath)
+	for _, src := range sources {
+		if err := copyFile(src, filepath.Join(destDir, filepath.Base(src))); err != nil {
+			slog.Error("copy to kavita manga library failed", "file", src, "error", err)
+			return
+		}
+	}
+	slog.Info("copied to kavita manga library", "path", destDir)
 }
 
 // scanABSAudiobookLibrary triggers an Audiobookshelf audiobook library scan.
@@ -179,8 +232,7 @@ func (lt *LibraryTargets) scanKavita(libraryID string) {
 		return
 	}
 
-	// Login to get JWT token.
-	token, err := lt.kavitaLogin()
+	authorize, err := links.KavitaAuthorizer(context.Background(), lt.client, lt.cfg.KavitaURL, lt.cfg.KavitaAPIKey, lt.cfg.KavitaUser, lt.cfg.KavitaPass)
 	if err != nil {
 		slog.Error("kavita login failed", "error", err)
 		return
@@ -197,7 +249,7 @@ func (lt *LibraryTargets) scanKavita(libraryID string) {
 		slog.Error("kavita scan request creation failed", "error", err)
 		return
 	}
-	req.Header.Set("Authorization", "Bearer "+token)
+	authorize(req)
 
 	resp, err := lt.client.Do(req)
 	if err != nil {
@@ -212,32 +264,6 @@ func (lt *LibraryTargets) scanKavita(libraryID string) {
 	} else {
 		slog.Warn("kavita scan returned non-success", "library_id", libraryID, "status", resp.StatusCode)
 	}
-}
-
-func (lt *LibraryTargets) kavitaLogin() (string, error) {
-	payload, _ := json.Marshal(map[string]string{
-		"username": lt.cfg.KavitaUser,
-		"password": lt.cfg.KavitaPass,
-	})
-
-	url := fmt.Sprintf("%s/api/Account/login", lt.cfg.KavitaURL)
-	resp, err := lt.client.Post(url, "application/json", bytes.NewReader(payload))
-	if err != nil {
-		return "", fmt.Errorf("kavita login request: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != 200 {
-		return "", fmt.Errorf("kavita login HTTP %d", resp.StatusCode)
-	}
-
-	var result struct {
-		Token string `json:"token"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		return "", fmt.Errorf("kavita login decode: %w", err)
-	}
-	return result.Token, nil
 }
 
 // copyToKomga copies a manga file to the Komga library path.

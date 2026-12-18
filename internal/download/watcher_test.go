@@ -2,6 +2,7 @@ package download
 
 import (
 	"encoding/json"
+	"errors"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -751,6 +752,96 @@ func TestNZBImportAlwaysMovesEvenInHardlinkMode(t *testing.T) {
 				t.Errorf("library file missing: %v", err)
 			}
 		})
+	}
+}
+
+// A torrent's name rarely matches the title inside its EPUB. The organizer files
+// by the embedded title, and Kavita must get one copy there rather than a second
+// under the torrent name.
+func TestImportEbookReachesKavitaOnce(t *testing.T) {
+	base := t.TempDir()
+	incoming := filepath.Join(base, "incoming")
+	kavita := filepath.Join(base, "kavita")
+	if err := os.MkdirAll(incoming, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := makeEPUB(t, "application/epub+zip")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(incoming, "The Real Title - Real Author.epub")
+	if err := os.WriteFile(src, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := &config.Config{
+		FileOrgEnabled:    true,
+		EbookDir:          filepath.Join(base, "ebooks"),
+		KavitaLibraryPath: kavita,
+	}
+	database, err := db.New(filepath.Join(base, "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	w := NewWatcher(cfg, database, nil, nil, organize.NewOrganizer(cfg), organize.NewLibraryTargets(cfg), nil)
+
+	info := TorrentInfo{Name: "Scene.Release.Name-GROUP", Hash: "abc123"}
+	if _, err := w.importEbook(info, incoming, "torrent"); err != nil {
+		t.Fatalf("importEbook: %v", err)
+	}
+
+	var got []string
+	filepath.WalkDir(kavita, func(p string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			rel, _ := filepath.Rel(kavita, p)
+			got = append(got, rel)
+		}
+		return nil
+	})
+	if len(got) != 1 || strings.Contains(got[0], "Scene") {
+		t.Fatalf("Kavita library holds %v, want one copy not filed under the torrent name", got)
+	}
+}
+
+func TestReadyForImportSkipsTorrentsBeingVerified(t *testing.T) {
+	cases := []struct {
+		state    string
+		progress float64
+		want     bool
+	}{
+		{"stalledUP", 1, true},
+		{"uploading", 1, true},
+		{"pausedUP", 1, true},
+		{"downloading", 0.5, false},
+		{"checkingUP", 1, false},
+		{"checkingDL", 1, false},
+		{"checkingResumeData", 1, false},
+		{"moving", 1, false},
+		{"missingFiles", 1, false},
+	}
+	for _, c := range cases {
+		if got := readyForImport(TorrentInfo{State: c.state, Progress: c.progress}); got != c.want {
+			t.Errorf("readyForImport(%s, %v) = %v, want %v", c.state, c.progress, got, c.want)
+		}
+	}
+}
+
+// An empty file is one the client has not written yet; importing it would
+// file an empty book under a filename-guessed name.
+func TestImportEbookWaitsForEmptyFiles(t *testing.T) {
+	w, _, payload, info := newImportFixture(t, config.ImportModeHardlink, true, false)
+	if err := os.Truncate(payload, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := w.importEbook(info, filepath.Dir(payload), "torrent")
+	if !errors.Is(err, errTorrentContentPending) {
+		t.Fatalf("importEbook error = %v, want errTorrentContentPending", err)
+	}
+	if _, statErr := os.Stat(w.cfg.EbookDir); statErr == nil {
+		t.Fatalf("empty payload was organized into %s", w.cfg.EbookDir)
 	}
 }
 

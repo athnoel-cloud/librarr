@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/JeremiahM37/librarr/internal/models"
@@ -119,69 +118,35 @@ func TestLibraryDeleteRejectsOtherCategories(t *testing.T) {
 	}
 }
 
-func TestMangaDeleteKavitaIDCollision(t *testing.T) {
+// Every library row is a Librarr record, so deleting one never needs to say
+// which service its ID belongs to, and never reaches Kavita or Audiobookshelf.
+func TestLibraryDeleteLeavesExternalLibrariesAlone(t *testing.T) {
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected request to an external library: %s %s", r.Method, r.URL.Path)
+	}))
+	defer provider.Close()
 	server := libraryMediaTypeTestSetup(t)
-	server.cfg.KavitaURL, server.cfg.KavitaUser, server.cfg.KavitaPass = "http://unused.invalid", "user", "pass"
+	server.cfg.KavitaURL, server.cfg.KavitaAPIKey = provider.URL, "key"
+	server.cfg.ABSURL, server.cfg.ABSToken = provider.URL, "token"
 	server.mux = http.NewServeMux()
 	server.registerLibraryRoutes()
+
+	response := httptest.NewRecorder()
+	server.mux.ServeHTTP(response, httptest.NewRequest("DELETE", "/api/library/audiobook/abs-item", nil))
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("non-numeric ID: %d %s", response.Code, response.Body)
+	}
+
 	items, _, err := server.db.FindItems("manga", "", 50, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	endpoint := fmt.Sprintf("/api/library/manga/%d", items[0].ID)
-	response := httptest.NewRecorder()
-	server.mux.ServeHTTP(response, httptest.NewRequest("DELETE", endpoint, nil))
-	if response.Code != http.StatusConflict {
-		t.Fatalf("ambiguous ID: %d %s", response.Code, response.Body)
-	}
-	if _, err := server.db.GetItem(items[0].ID); err != nil {
-		t.Fatal(err)
-	}
 	response = httptest.NewRecorder()
-	server.mux.ServeHTTP(response, httptest.NewRequest("DELETE", endpoint+"?source=local", nil))
+	server.mux.ServeHTTP(response, httptest.NewRequest("DELETE", fmt.Sprintf("/api/library/manga/%d", items[0].ID), nil))
 	if response.Code != http.StatusOK {
-		t.Fatalf("explicit local ID: %d %s", response.Code, response.Body)
+		t.Fatalf("local manga with Kavita configured: %d %s", response.Code, response.Body)
 	}
-}
-
-func TestLibraryDeleteABSFailuresPreserveLocalRecord(t *testing.T) {
-	for _, status := range []int{http.StatusNoContent, http.StatusUnauthorized, http.StatusNotFound, http.StatusInternalServerError, 0} {
-		t.Run(fmt.Sprint(status), func(t *testing.T) {
-			server := libraryMediaTypeTestSetup(t)
-			provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != "DELETE" || r.URL.Path != "/api/items/abs-item" || r.Header.Get("Authorization") != "Bearer fixture-token" {
-					t.Errorf("unexpected provider request: %s %s", r.Method, r.URL.Path)
-				}
-				w.WriteHeader(status)
-			}))
-			defer provider.Close()
-			if status == 0 {
-				provider.Close()
-			}
-			server.cfg.ABSURL, server.cfg.ABSToken = provider.URL, "fixture-token"
-			itemID, err := server.db.AddItem(&models.LibraryItem{Title: "ABS copy", MediaType: "audiobook", SourceID: "abs-item"})
-			if err != nil {
-				t.Fatal(err)
-			}
-			server.mux = http.NewServeMux()
-			server.registerLibraryRoutes()
-			response := httptest.NewRecorder()
-			server.mux.ServeHTTP(response, httptest.NewRequest("DELETE", "/api/library/audiobook/abs-item", nil))
-			if status == http.StatusNoContent {
-				if response.Code != http.StatusOK {
-					t.Fatalf("delete: %d %s", response.Code, response.Body)
-				}
-				if _, err := server.db.GetItem(itemID); !errors.Is(err, sql.ErrNoRows) {
-					t.Fatalf("local copy remains: %v", err)
-				}
-			} else {
-				if response.Code != http.StatusBadGateway || (status != 0 && !strings.Contains(response.Body.String(), fmt.Sprint(status))) {
-					t.Fatalf("upstream error hidden: %d %s", response.Code, response.Body)
-				}
-				if _, err := server.db.GetItem(itemID); err != nil {
-					t.Fatal(err)
-				}
-			}
-		})
+	if _, err := server.db.GetItem(items[0].ID); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("manga record remains: %v", err)
 	}
 }

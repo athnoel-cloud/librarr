@@ -21,11 +21,13 @@ var sensitiveKeys = map[string]bool{
 	"qb_pass":                  true,
 	"abs_token":                true,
 	"kavita_pass":              true,
+	"kavita_api_key":           true,
 	"api_key":                  true,
 	"auth_password":            true,
 	"komga_pass":               true,
 	"sabnzbd_api_key":          true,
 	"transmission_pass":        true,
+	"rtorrent_pass":            true,
 	"annas_archive_secret_key": true,
 	"annas_secret_key":         true,
 }
@@ -78,6 +80,10 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, _ *http.Request) {
 		"transmission_url":        s.cfg.TransmissionURL,
 		"transmission_user":       s.cfg.TransmissionUser,
 		"transmission_pass":       s.cfg.TransmissionPass,
+		"rtorrent_url":            s.cfg.RTorrentURL,
+		"rtorrent_user":           s.cfg.RTorrentUser,
+		"rtorrent_pass":           s.cfg.RTorrentPass,
+		"rtorrent_directory":      s.cfg.RTorrentDirectory,
 		"torrent_client":          s.cfg.TorrentClient,
 		"prowlarr_url":            s.cfg.ProwlarrURL,
 		"prowlarr_api_key":        s.cfg.ProwlarrAPIKey,
@@ -89,6 +95,7 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, _ *http.Request) {
 		"kavita_url":              s.cfg.KavitaURL,
 		"kavita_user":             s.cfg.KavitaUser,
 		"kavita_pass":             s.cfg.KavitaPass,
+		"kavita_api_key":          s.cfg.KavitaAPIKey,
 		"kavita_ebook_library_id": s.cfg.KavitaEbookLibraryID,
 		"kavita_manga_library_id": s.cfg.KavitaMangaLibraryID,
 		"komga_url":               s.cfg.KomgaURL,
@@ -378,6 +385,12 @@ func (s *Server) handleTestTransmission(w http.ResponseWriter, _ *http.Request) 
 	writeJSON(w, http.StatusOK, result)
 }
 
+// handleTestRTorrent tests the rTorrent XML-RPC connection.
+func (s *Server) handleTestRTorrent(w http.ResponseWriter, _ *http.Request) {
+	result := s.rtorrent.Diagnose()
+	writeJSON(w, http.StatusOK, result)
+}
+
 // handleTestAudiobookshelf actually tests ABS API.
 func (s *Server) handleTestAudiobookshelf(w http.ResponseWriter, _ *http.Request) {
 	if !s.cfg.HasAudiobookshelf() {
@@ -413,7 +426,31 @@ func (s *Server) handleTestAudiobookshelf(w http.ResponseWriter, _ *http.Request
 	})
 }
 
-// handleTestKavita actually tests Kavita login.
+// kavitaTestRequest builds the request that proves the configured credentials
+// work: an authenticated read for an auth key, or a login for a password.
+func (s *Server) kavitaTestRequest() (*http.Request, error) {
+	if s.cfg.KavitaAPIKey != "" {
+		req, err := http.NewRequest(http.MethodGet, s.cfg.KavitaURL+"/api/Library/libraries", nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("x-api-key", s.cfg.KavitaAPIKey)
+		return req, nil
+	}
+
+	payload, _ := json.Marshal(map[string]string{
+		"username": s.cfg.KavitaUser,
+		"password": s.cfg.KavitaPass,
+	})
+	req, err := http.NewRequest(http.MethodPost, s.cfg.KavitaURL+"/api/Account/login", strings.NewReader(string(payload)))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	return req, nil
+}
+
+// handleTestKavita actually tests Kavita credentials.
 func (s *Server) handleTestKavita(w http.ResponseWriter, _ *http.Request) {
 	if !s.cfg.HasKavita() {
 		writeJSON(w, http.StatusOK, map[string]interface{}{
@@ -429,17 +466,16 @@ func (s *Server) handleTestKavita(w http.ResponseWriter, _ *http.Request) {
 		return
 	}
 
-	payload, _ := json.Marshal(map[string]string{
-		"username": s.cfg.KavitaUser,
-		"password": s.cfg.KavitaPass,
-	})
+	req, err := s.kavitaTestRequest()
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]interface{}{
+			"success": false, "error": "Connection failed",
+		})
+		return
+	}
 
 	client := &http.Client{Timeout: 10 * time.Second}
-	resp, err := client.Post(
-		s.cfg.KavitaURL+"/api/Account/login",
-		"application/json",
-		strings.NewReader(string(payload)),
-	)
+	resp, err := client.Do(req)
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]interface{}{
 			"success": false, "error": "Connection failed",

@@ -143,3 +143,6 @@
   overflow-wrap: anywhere;
   word-break: normal;
 }
+/* Library item detail: a centred sheet on desktop, full width on phones. */
+.library-item-detail { width:min(44rem, calc(100vw - 2rem)); max-height:calc(100dvh - 2rem); overflow:auto; }
+.library-item-detail::backdrop { background:rgb(2 6 23 / 0.75); }
