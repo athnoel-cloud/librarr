@@ -100,6 +100,17 @@ func wrongVolume(wanted, release string) bool {
 	if !ok {
 		return false
 	}
+	n, found := releaseVolume(base, release)
+	return found && n != want
+}
+
+// releaseVolume finds the volume number a release gives right after the
+// series words (optionally after "vol", "tome", "t", ...). found is false
+// when the release does not number the series.
+func releaseVolume(base []string, release string) (vol int, found bool) {
+	if len(base) == 0 {
+		return 0, false
+	}
 	toks := volumeTokens(release)
 	for i := 0; i+len(base) <= len(toks); i++ {
 		match := true
@@ -118,9 +129,9 @@ func wrongVolume(wanted, release string) bool {
 		}
 		if k < len(toks) {
 			if n, err := strconv.Atoi(toks[k]); err == nil {
-				return n != want
+				return n, true
 			}
 		}
 	}
-	return false
+	return 0, false
 }

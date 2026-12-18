@@ -22,6 +22,10 @@ const french: Rule[] = [
   ],
   [/^search is not available$/, () => "recherche indisponible"],
   [/^wrong volume$/, () => "mauvais tome"],
+  [
+    /^volume (\d+) already in the library$/,
+    ([n]) => `tome ${n} déjà dans Kavita`,
+  ],
   [/^below minimum score$/, () => "sous le score minimal"],
   [/^highest ranked format$/, () => "format le mieux classé"],
   [/^best acceptable release$/, () => "meilleure release acceptable"],
