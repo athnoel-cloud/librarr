@@ -986,6 +986,30 @@ type TorrentInfo struct {
 	TotalSize   int64   `json:"total_size"`
 	DlSpeed     int64   `json:"dlspeed"`
 	Category    string  `json:"category"`
+	// AddedOn and LastActivity are Unix seconds (0 when the client does not
+	// report them); NumComplete is the swarm's seed count as last announced.
+	AddedOn      int64 `json:"added_on"`
+	LastActivity int64 `json:"last_activity"`
+	NumComplete  int   `json:"num_complete"`
+}
+
+// stalledAfter is how long an unfinished torrent may go without receiving
+// anything before the downloads list flags it as stuck.
+const stalledAfter = 48 * time.Hour
+
+// StalledSince returns when an unfinished torrent last made progress, and
+// whether that is longer ago than stalledAfter. A torrent the client gives no
+// timestamps for is never called stalled.
+func (t TorrentInfo) StalledSince(now time.Time) (time.Time, bool) {
+	if t.Progress >= 1 || t.DlSpeed > 0 || t.AddedOn <= 0 {
+		return time.Time{}, false
+	}
+	last := t.AddedOn
+	if t.LastActivity > last {
+		last = t.LastActivity
+	}
+	since := time.Unix(last, 0)
+	return since, now.Sub(since) > stalledAfter
 }
 
 // TorrentFile represents a file inside a torrent.

@@ -180,6 +180,10 @@ export interface DownloadJob {
   // or empty when the torrent has not been examined yet (and for direct jobs).
   import_state?: ImportStateName | "";
   import_detail?: string;
+  // Unix seconds since an unfinished torrent last received anything, set
+  // once that is more than two days ago; seeds = swarm seed count then.
+  stalled_since?: number;
+  seeds?: number;
 }
 export type ImportStateName = "pending" | "importing" | "imported" | "failed";
 export class ApiError extends Error {

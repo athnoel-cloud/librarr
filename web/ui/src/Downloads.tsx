@@ -54,7 +54,8 @@ const bucketOf = (job: DownloadJob): Bucket =>
   job.status === "error" ||
   job.status === "dead_letter" ||
   job.import_state === "failed" ||
-  job.import_state === "pending"
+  job.import_state === "pending" ||
+  !!job.stalled_since
     ? "attention"
     : activeStatuses.has(job.status)
       ? "active"
@@ -302,6 +303,18 @@ export function Downloads({
                     {t(`import_state_${importState}`)}
                   </StatusBadge>
                 )}
+                {!!job.stalled_since && (
+                  <StatusBadge tone="warn" data-stalled>
+                    {t("dl_stalled_days", {
+                      n: Math.max(
+                        2,
+                        Math.floor(
+                          (Date.now() / 1000 - job.stalled_since) / 86400,
+                        ),
+                      ),
+                    })}
+                  </StatusBadge>
+                )}
                 {job.source && (
                   <span className="text-sm text-slate-400">{job.source}</span>
                 )}
@@ -332,6 +345,13 @@ export function Downloads({
                       ),
                       m: (job.max_retries ?? 0) + 1,
                     })}
+                  </span>
+                )}
+                {!!job.stalled_since && (
+                  <span className="text-amber-300">
+                    {job.seeds
+                      ? t("dl_stalled_seeds", { n: job.seeds })
+                      : t("dl_stalled_no_seeds")}
                   </span>
                 )}
                 {job.size && <span>{job.size}</span>}
