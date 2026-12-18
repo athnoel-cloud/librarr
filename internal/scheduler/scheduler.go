@@ -450,7 +450,11 @@ func (s *Scheduler) processItem(ctx context.Context, item models.WishlistItem, d
 		cands = append(cands, quality.Candidate{Index: i, Format: search.DetectFormat(r), Score: r.Score + bonus + langBonus, Size: r.Size})
 	}
 	if followSeries {
+		before := len(cands)
 		cands = keepNextVolume(cands, candVolume)
+		if before > 0 && len(cands) == 0 {
+			rejected = append([]string{"no missing volume found (unnumbered releases are skipped for a series)"}, rejected...)
+		}
 	}
 	best, decisions := profile.Choose(cands, currentFormat)
 	for _, d := range decisions {
@@ -556,9 +560,10 @@ func (s *Scheduler) seriesVolumes(ctx context.Context, item models.WishlistItem)
 	return owned, true
 }
 
-// keepNextVolume narrows numbered candidates to the lowest missing volume, so
-// a series is completed in order. Unnumbered releases (packs, one-shots) are
-// only kept when no numbered release is left.
+// keepNextVolume narrows the candidates of a followed series to the lowest
+// missing volume, so a series is completed in order. An unnumbered release
+// (a pack, an omnibus, the first book under its bare title) cannot be told
+// apart from volumes already shelved, so it is never grabbed for a series.
 func keepNextVolume(cands []quality.Candidate, vol map[int]int) []quality.Candidate {
 	lowest := 0
 	for _, c := range cands {
@@ -566,10 +571,10 @@ func keepNextVolume(cands []quality.Candidate, vol map[int]int) []quality.Candid
 			lowest = v
 		}
 	}
-	if lowest == 0 {
-		return cands
-	}
 	kept := cands[:0:0]
+	if lowest == 0 {
+		return kept
+	}
 	for _, c := range cands {
 		if vol[c.Index] == lowest {
 			kept = append(kept, c)

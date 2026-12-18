@@ -23,6 +23,10 @@ const french: Rule[] = [
   [/^search is not available$/, () => "recherche indisponible"],
   [/^wrong volume$/, () => "mauvais tome"],
   [
+    /^no missing volume found \(unnumbered releases are skipped for a series\)$/,
+    () => "aucun tome manquant trouvé (releases sans numéro ignorées pour une série)",
+  ],
+  [
     /^volume (\d+) already in the library$/,
     ([n]) => `tome ${n} déjà dans Kavita`,
   ],

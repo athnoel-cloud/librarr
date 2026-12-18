@@ -119,33 +119,32 @@ func (k *kavitaVolumes) Owned(ctx context.Context, title, mediaType string) (map
 	if err := k.get(ctx, token, "/api/Search/search?queryString="+url.QueryEscape(title), &found); err != nil {
 		return nil, false
 	}
+	// The same series can exist twice in a library (two folders): every
+	// matching one counts.
 	want, lib := seriesKey(title), k.libraryFor(mediaType)
-	seriesID := 0
-	for _, s := range found.Series {
-		if seriesKey(s.Name) == want && (lib == 0 || s.LibraryID == lib) {
-			seriesID = s.SeriesID
-			break
-		}
-	}
-	if seriesID == 0 {
-		return nil, false
-	}
-	var vols []struct {
-		MinNumber float64 `json:"minNumber"`
-		MaxNumber float64 `json:"maxNumber"`
-	}
-	if err := k.get(ctx, token, fmt.Sprintf("/api/Series/volumes?seriesId=%d", seriesID), &vols); err != nil {
-		return nil, false
-	}
 	owned := map[int]bool{}
-	for _, v := range vols {
-		// Loose chapters and specials carry 0 or a large negative sentinel.
-		if v.MinNumber < 1 || v.MaxNumber > 10000 {
+	matched := false
+	for _, s := range found.Series {
+		if seriesKey(s.Name) != want || (lib != 0 && s.LibraryID != lib) {
 			continue
 		}
-		for n := int(math.Floor(v.MinNumber)); n <= int(math.Floor(v.MaxNumber)); n++ {
-			owned[n] = true
+		var vols []struct {
+			MinNumber float64 `json:"minNumber"`
+			MaxNumber float64 `json:"maxNumber"`
+		}
+		if err := k.get(ctx, token, fmt.Sprintf("/api/Series/volumes?seriesId=%d", s.SeriesID), &vols); err != nil {
+			return nil, false
+		}
+		matched = true
+		for _, v := range vols {
+			// Loose chapters and specials carry 0 or a large negative sentinel.
+			if v.MinNumber < 1 || v.MaxNumber > 10000 {
+				continue
+			}
+			for n := int(math.Floor(v.MinNumber)); n <= int(math.Floor(v.MaxNumber)); n++ {
+				owned[n] = true
+			}
 		}
 	}
-	return owned, len(owned) > 0
+	return owned, matched && len(owned) > 0
 }
