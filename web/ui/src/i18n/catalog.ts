@@ -3,7 +3,7 @@ export const catalog = {
   en: {
     dl_stalled_days: "Stuck for {n} days",
     dl_stalled_no_seeds: "no seed seen: cancel it and pick another release",
-    dl_stalled_seeds: "{n} seeds announced but nothing received",
+    dl_stalled_seeds: "seeds announced: {n}, but nothing received",
     dl_group_label: "Show downloads",
     dl_group_current: "To follow",
     dl_group_attention: "Needs a look",
@@ -734,7 +734,7 @@ export const catalog = {
   fr: {
     dl_stalled_days: "Bloqué depuis {n} j",
     dl_stalled_no_seeds: "aucune source : annulez-le et choisissez une autre release",
-    dl_stalled_seeds: "{n} sources annoncées mais rien reçu",
+    dl_stalled_seeds: "sources annoncées : {n}, mais rien reçu",
     dl_group_label: "Afficher les téléchargements",
     dl_group_current: "À suivre",
     dl_group_attention: "À traiter",
