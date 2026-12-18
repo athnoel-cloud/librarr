@@ -784,3 +784,84 @@ func TestRun_AllReleasesAlreadyInClient(t *testing.T) {
 		t.Fatalf("second scan matched the blocklisted release again: %+v", stats)
 	}
 }
+
+// A series-level wanted item skips volumes already in the library and grabs
+// the lowest missing one, whatever the score order.
+func TestRun_SeriesGrabsTheLowestMissingVolume(t *testing.T) {
+	f := newSchedFixture(t)
+	f.cfg.QBSavePath, f.cfg.QBCategory = "/downloads/manga", "manga"
+	f.want("Dandadan", "", "manga")
+	mk := func(title, link, hash string, score float64) models.SearchResult {
+		r := res(title, "torrent", "cbz", score, "http://prowlarr:9696/1/download?link="+link)
+		r.DownloadProtocol, r.InfoHash = "torrent", hash
+		return r
+	}
+	f.srch.results["Dandadan"] = []models.SearchResult{
+		mk("Dandadan.T16.FRENCH.CBZ", "t16", "1616161616161616161616161616161616161616", 99),
+		mk("Dandadan.T25.FRENCH.CBZ", "t25", "2525252525252525252525252525252525252525", 95),
+		mk("Dandadan.T24.FRENCH.CBZ", "t24", "2424242424242424242424242424242424242424", 80),
+	}
+	f.s.ownedVolumes = func(_ context.Context, title, mediaType string) (map[int]bool, bool) {
+		owned := map[int]bool{}
+		for i := 1; i <= 23; i++ {
+			owned[i] = true
+		}
+		return owned, true
+	}
+	if stats := f.s.RunCtx(context.Background()); stats.Grabbed != 1 {
+		t.Fatalf("stats: %+v", stats)
+	}
+	if g := f.dl.last(); !strings.Contains(g.url, "link=t24") {
+		t.Fatalf("grabbed %+v, want volume 24", g)
+	}
+}
+
+// Every volume found is already shelved: nothing is grabbed.
+func TestRun_SeriesWithEveryVolumeOwnedGrabsNothing(t *testing.T) {
+	f := newSchedFixture(t)
+	f.want("Dandadan", "", "manga")
+	r := res("Dandadan.T16.FRENCH.CBZ", "torrent", "cbz", 99, "http://prowlarr:9696/1/download?link=t16")
+	r.DownloadProtocol = "torrent"
+	f.srch.results["Dandadan"] = []models.SearchResult{r}
+	f.s.ownedVolumes = func(context.Context, string, string) (map[int]bool, bool) {
+		return map[int]bool{16: true}, true
+	}
+	if stats := f.s.RunCtx(context.Background()); stats.Grabbed != 0 {
+		t.Fatalf("stats: %+v, want nothing grabbed", stats)
+	}
+}
+
+// A satisfied series item (a volume was imported) keeps following the series.
+func TestRun_SatisfiedSeriesKeepsFollowing(t *testing.T) {
+	f := newSchedFixture(t)
+	f.cfg.AutoUpgradeEnabled = false
+	id := f.want("Dandadan", "", "manga")
+	f.addFile(id, "Dandadan - Vol. 01", "cbz")
+	r := res("Dandadan.T24.FRENCH.CBZ", "torrent", "cbz", 90, "http://prowlarr:9696/1/download?link=t24")
+	r.DownloadProtocol = "torrent"
+	f.srch.results["Dandadan"] = []models.SearchResult{r}
+	f.s.ownedVolumes = func(context.Context, string, string) (map[int]bool, bool) {
+		return map[int]bool{1: true, 23: true}, true
+	}
+	if stats := f.s.RunCtx(context.Background()); stats.Grabbed != 1 {
+		t.Fatalf("stats: %+v, want the next volume grabbed", stats)
+	}
+}
+
+// A single novel wished for by title is not turned into a series hunt.
+func TestRun_SingleBookIsNotFollowedAsASeries(t *testing.T) {
+	f := newSchedFixture(t)
+	f.want("Dune", "", "ebook")
+	r := res("Dune 2 [EPUB]", "torrent", "epub", 90, "http://prowlarr:9696/1/download?link=d2")
+	r.DownloadProtocol = "torrent"
+	r2 := res("Dune [EPUB]", "torrent", "epub", 85, "http://prowlarr:9696/1/download?link=d1")
+	r2.DownloadProtocol = "torrent"
+	f.srch.results["Dune"] = []models.SearchResult{r, r2}
+	f.s.ownedVolumes = func(context.Context, string, string) (map[int]bool, bool) {
+		return map[int]bool{1: true}, true
+	}
+	f.s.RunCtx(context.Background())
+	if g := f.dl.last(); !strings.Contains(g.url, "link=d2") {
+		t.Fatalf("a one-volume book must rank as before (best score wins): %+v", g)
+	}
+}

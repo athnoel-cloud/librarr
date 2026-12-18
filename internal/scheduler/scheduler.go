@@ -43,6 +43,9 @@ type Scheduler struct {
 	searchMgr     wantedSearcher
 	downloadMgr   wantedDownloader
 	webhookSender *webhook.Sender
+	// ownedVolumes tells which volumes of a series are already shelved
+	// (Kavita); nil disables the next-missing-volume logic.
+	ownedVolumes ownedVolumesFunc
 
 	// now and sleep are swappable for tests.
 	now   func() time.Time
@@ -105,6 +108,9 @@ func NewScheduler(cfg *config.Config, database *db.DB, searchMgr *search.Manager
 		webhookSender: ws,
 		now:           time.Now,
 		sleep:         sleepCtx,
+	}
+	if kv := newKavitaVolumes(cfg); kv.enabled() {
+		s.ownedVolumes = kv.Owned
 	}
 	// Typed nils must not become non-nil interfaces.
 	if searchMgr != nil {
@@ -360,7 +366,10 @@ func (s *Scheduler) processItem(ctx context.Context, item models.WishlistItem, d
 		At:       s.now().Format(time.RFC3339),
 		State:    quality.State(profile, item.Monitored, item.ActiveJobID != "", item.LibraryItemID != 0, item.CurrentFormat, s.cfg.AutoUpgradeEnabled),
 	}
-	if reason := s.skipReason(item); reason != "" {
+	// Volumes already on the shelf, for a series-level item (no volume number
+	// in the title) the library knows as a numbered series.
+	owned, followSeries := s.seriesVolumes(ctx, item)
+	if reason := s.skipReason(item); reason != "" && !(followSeries && item.Monitored && item.ActiveJobID == "") {
 		out.Action = "skipped"
 		out.Reason = reason
 		s.remember(out)
@@ -392,6 +401,17 @@ func (s *Scheduler) processItem(ctx context.Context, item models.WishlistItem, d
 		slog.Warn("scheduler: could not load release profiles", "error", err)
 	}
 	filter := newReleaseFilter(profiles)
+
+	// A followed series skips the volumes already on the shelf and goes for
+	// the lowest missing one; the file it has is another volume, so it does
+	// not count against the quality profile.
+	var seriesBase []string
+	currentFormat := item.CurrentFormat
+	if followSeries {
+		seriesBase, currentFormat = volumeTokens(item.Title), ""
+	}
+	candVolume := map[int]int{}
+
 	var cands []quality.Candidate
 	var below, blocked int
 	var rejected []string
@@ -408,6 +428,15 @@ func (s *Scheduler) processItem(ctx context.Context, item models.WishlistItem, d
 			rejected = append(rejected, "wrong volume")
 			continue
 		}
+		if followSeries {
+			if v, ok := releaseVolume(seriesBase, r.Title); ok {
+				if owned[v] {
+					rejected = append(rejected, fmt.Sprintf("volume %d already in the library", v))
+					continue
+				}
+				candVolume[i] = v
+			}
+		}
 		ok, bonus, why := filter.check(r.Title)
 		if !ok {
 			rejected = append(rejected, why)
@@ -420,7 +449,10 @@ func (s *Scheduler) processItem(ctx context.Context, item models.WishlistItem, d
 		}
 		cands = append(cands, quality.Candidate{Index: i, Format: search.DetectFormat(r), Score: r.Score + bonus + langBonus, Size: r.Size})
 	}
-	best, decisions := profile.Choose(cands, item.CurrentFormat)
+	if followSeries {
+		cands = keepNextVolume(cands, candVolume)
+	}
+	best, decisions := profile.Choose(cands, currentFormat)
 	for _, d := range decisions {
 		r := results[d.Candidate.Index]
 		out.Decisions = append(out.Decisions, CandidateSummary{
@@ -459,7 +491,7 @@ func (s *Scheduler) processItem(ctx context.Context, item models.WishlistItem, d
 			}
 		}
 		cands = remaining
-		best, _ = profile.Choose(cands, item.CurrentFormat)
+		best, _ = profile.Choose(cands, currentFormat)
 		if best == nil || attempt >= 4 {
 			out.Action = "searched"
 			out.Reason = fmt.Sprintf("%d results; already in the torrent client: %s", len(results), strings.Join(alreadyPresent, "; "))
@@ -504,6 +536,46 @@ func (s *Scheduler) processItem(ctx context.Context, item models.WishlistItem, d
 	}
 	s.record(item.ID, out)
 	return out
+}
+
+// seriesVolumes reports the shelved volumes of a series-level wanted item.
+// It follows the series for mangas the library knows, and for books only when
+// the library holds at least two numbered volumes, so a single novel wished
+// for by title ("Dune") is never turned into "grab Dune 2".
+func (s *Scheduler) seriesVolumes(ctx context.Context, item models.WishlistItem) (map[int]bool, bool) {
+	if s.ownedVolumes == nil {
+		return nil, false
+	}
+	if _, _, numbered := wantedVolume(item.Title); numbered {
+		return nil, false
+	}
+	owned, ok := s.ownedVolumes(ctx, item.Title, item.MediaType)
+	if !ok || (item.MediaType != "manga" && len(owned) < 2) {
+		return nil, false
+	}
+	return owned, true
+}
+
+// keepNextVolume narrows numbered candidates to the lowest missing volume, so
+// a series is completed in order. Unnumbered releases (packs, one-shots) are
+// only kept when no numbered release is left.
+func keepNextVolume(cands []quality.Candidate, vol map[int]int) []quality.Candidate {
+	lowest := 0
+	for _, c := range cands {
+		if v, ok := vol[c.Index]; ok && (lowest == 0 || v < lowest) {
+			lowest = v
+		}
+	}
+	if lowest == 0 {
+		return cands
+	}
+	kept := cands[:0:0]
+	for _, c := range cands {
+		if vol[c.Index] == lowest {
+			kept = append(kept, c)
+		}
+	}
+	return kept
 }
 
 func summariseRejection(total, belowScore, blocked int, rejected []string, decisions []quality.CandidateDecision, minScore int) string {
