@@ -290,4 +290,8 @@ type DownloadStatus struct {
 	// "importing", "imported" or "failed". Empty when not yet examined.
 	ImportState  string `json:"import_state,omitempty"`
 	ImportDetail string `json:"import_detail,omitempty"`
+	// StalledSince (Unix seconds) is set on an unfinished torrent that has
+	// received nothing for two days; Seeds is the swarm's seed count then.
+	StalledSince int64 `json:"stalled_since,omitempty"`
+	Seeds        int   `json:"seeds,omitempty"`
 }

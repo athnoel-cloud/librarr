@@ -1284,3 +1284,24 @@ func TestGetTorrentFiles(t *testing.T) {
 		t.Errorf("expected RootFolder/file1.mp3, got: %s", files[0].Name)
 	}
 }
+
+func TestTorrentInfoStalledSince(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	day := int64(24 * 3600)
+	cases := []struct {
+		name string
+		t    TorrentInfo
+		want bool
+	}{
+		{"dead for a week", TorrentInfo{Progress: 0, AddedOn: now.Unix() - 7*day}, true},
+		{"active yesterday", TorrentInfo{Progress: 0.4, AddedOn: now.Unix() - 7*day, LastActivity: now.Unix() - day}, false},
+		{"receiving now", TorrentInfo{Progress: 0.1, DlSpeed: 10, AddedOn: now.Unix() - 7*day}, false},
+		{"finished", TorrentInfo{Progress: 1, AddedOn: now.Unix() - 7*day}, false},
+		{"no timestamps", TorrentInfo{Progress: 0}, false},
+	}
+	for _, c := range cases {
+		if _, got := c.t.StalledSince(now); got != c.want {
+			t.Errorf("%s: stalled = %v, want %v", c.name, got, c.want)
+		}
+	}
+}

@@ -547,6 +547,10 @@ func (m *Manager) GetDownloads() []models.DownloadStatus {
 					Speed:    search.HumanSize(t.DlSpeed) + "/s",
 					Hash:     t.Hash,
 				}
+				if since, stalled := t.StalledSince(time.Now()); stalled {
+					d.StalledSince = since.Unix()
+					d.Seeds = t.NumComplete
+				}
 				if m.importStates != nil {
 					if st, ok := m.importStates.ImportState(t.Hash); ok {
 						d.ImportState, d.ImportDetail = st.State, st.Detail
