@@ -182,6 +182,9 @@ func (p *Prowlarr) doSearch(ctx context.Context, params prowlarrSearchParams) ([
 		if p.offTopicForTab(item) {
 			continue
 		}
+		if p.tab != "audiobook" && LooksLikeVideo(item.Title) {
+			continue
+		}
 		source := "torrent"
 		if p.tab == "audiobook" {
 			source = "prowlarr_audiobooks"

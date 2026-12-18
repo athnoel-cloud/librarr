@@ -11,6 +11,15 @@ const group = (m: RegExpMatchArray) => m.slice(1).map((g) => g ?? "");
 
 const french: Rule[] = [
   [/^no results$/, () => "aucun résultat"],
+  [
+    /^(\d+) results; already in the torrent client: ([^]+)$/,
+    ([n, list]) =>
+      `${n} résultats ; déjà dans qBittorrent (écarté) : ${list}`,
+  ],
+  [
+    /^release is a video, not a book: remove it from the torrent client$/,
+    () => "c'est une vidéo, pas un livre : à supprimer de qBittorrent",
+  ],
   [/^search is not available$/, () => "recherche indisponible"],
   [/^wrong volume$/, () => "mauvais tome"],
   [/^below minimum score$/, () => "sous le score minimal"],

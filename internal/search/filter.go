@@ -25,6 +25,17 @@ func IsSuspicious(title string) bool {
 	return false
 }
 
+// videoReleaseRe matches release names that are films or episodes: a video
+// file extension, or the rip/codec/resolution tags scene names carry.
+var videoReleaseRe = regexp.MustCompile(`(?i)(\.(mp4|mkv|avi|m4v|mov|wmv|ts)$)|(^|[^a-z0-9])(webrip|web-dl|webdl|bdrip|brrip|bluray|dvdrip|hdtv|x264|x265|h264|h265|hevc|2160p|1080p|720p|480p)([^a-z0-9]|$)`)
+
+// LooksLikeVideo reports whether a release name is a film or an episode. Some
+// indexers file an anime adaptation under a book category, so the category
+// alone does not keep it off the books and manga tabs.
+func LooksLikeVideo(title string) bool {
+	return videoReleaseRe.MatchString(strings.TrimSpace(title))
+}
+
 var normRe = regexp.MustCompile(`[^a-z0-9]`)
 
 // normalizeForDedup returns the first 60 chars of a lowercased, stripped title.

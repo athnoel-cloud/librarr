@@ -145,8 +145,21 @@ func (w *Watcher) setImportState(hash, state, detail string) {
 
 func (w *Watcher) importTorrent(t TorrentInfo, mediaType string) {
 	defer w.processing.Delete(t.Hash)
+	prev, _ := w.importStates.Load(t.Hash)
+	prevState, _ := prev.(ImportState)
 
 	slog.Debug("processing completed torrent", "name", t.Name, "hash", t.Hash, "type", mediaType)
+
+	// A film or an episode grabbed into a books or manga category never
+	// becomes importable: say so once instead of leaving it pending forever.
+	if mediaType != "audiobook" && search.LooksLikeVideo(t.Name) {
+		const detail = "release is a video, not a book: remove it from the torrent client"
+		if prevState.State != "failed" || prevState.Detail != detail {
+			slog.Warn("torrent import refused", "name", t.Name, "hash", t.Hash, "type", mediaType, "reason", "video release")
+		}
+		w.setImportState(t.Hash, "failed", detail)
+		return
+	}
 
 	savePath := w.resolveLocalPath(t, mediaType)
 	w.setImportState(t.Hash, "importing", "")
@@ -154,7 +167,9 @@ func (w *Watcher) importTorrent(t TorrentInfo, mediaType string) {
 	var importErr error
 	if _, err := os.Stat(savePath); err != nil {
 		if os.IsNotExist(err) {
-			slog.Info("torrent import pending", "name", t.Name, "hash", t.Hash, "type", mediaType, "path", savePath, "reason", "local synchronized path not available")
+			if prevState.State != "pending" || prevState.Detail != "download folder not visible to librarr: "+savePath {
+				slog.Info("torrent import pending", "name", t.Name, "hash", t.Hash, "type", mediaType, "path", savePath, "reason", "local synchronized path not available")
+			}
 			w.setImportState(t.Hash, "pending", "download folder not visible to librarr: "+savePath)
 		} else {
 			slog.Warn("torrent import pending", "name", t.Name, "hash", t.Hash, "type", mediaType, "path", savePath, "error", err)
@@ -174,7 +189,9 @@ func (w *Watcher) importTorrent(t TorrentInfo, mediaType string) {
 
 	if importErr != nil {
 		if errors.Is(importErr, errTorrentContentPending) {
-			slog.Info("torrent import pending", "name", t.Name, "hash", t.Hash, "type", mediaType, "path", savePath, "error", importErr)
+			if prevState.State != "pending" || prevState.Detail != importErr.Error() {
+				slog.Info("torrent import pending", "name", t.Name, "hash", t.Hash, "type", mediaType, "path", savePath, "error", importErr)
+			}
 			w.setImportState(t.Hash, "pending", importErr.Error())
 		} else {
 			slog.Error("torrent import failed", "name", t.Name, "type", mediaType, "error", importErr)

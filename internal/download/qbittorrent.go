@@ -232,6 +232,24 @@ func (q *QBittorrentClient) doRequestContext(ctx context.Context, method, path s
 }
 
 // AddTorrent adds a torrent to qBittorrent.
+// ErrTorrentAlreadyPresent is returned when the torrent client already holds
+// the torrent (qBittorrent 5 answers 409 Conflict). Callers must not retry the
+// same release: it is in the client already, grabbing it again cannot succeed.
+var ErrTorrentAlreadyPresent = errors.New("torrent already in the client")
+
+// TorrentAlreadyPresentError carries the info hash of the torrent the client
+// already holds, when it is known.
+type TorrentAlreadyPresentError struct{ Hash string }
+
+func (e *TorrentAlreadyPresentError) Error() string {
+	if e.Hash == "" {
+		return ErrTorrentAlreadyPresent.Error()
+	}
+	return ErrTorrentAlreadyPresent.Error() + " (" + e.Hash + ")"
+}
+
+func (e *TorrentAlreadyPresentError) Is(target error) bool { return target == ErrTorrentAlreadyPresent }
+
 func (q *QBittorrentClient) AddTorrent(torrentURL, title, savePath, category, expectedInfoHash string) error {
 	if savePath == "" {
 		savePath = q.cfg.QBSavePath
@@ -311,6 +329,10 @@ func (q *QBittorrentClient) AddTorrent(torrentURL, title, savePath, category, ex
 		slog.Info("submitting torrent URL to qBittorrent", "title", logTitle, "category", logCategory)
 		ids, err = q.addTorrentURL(torrentURL, savePath, category)
 	}
+	if errors.Is(err, ErrTorrentAlreadyPresent) {
+		slog.Info("torrent already in qBittorrent", "title", logTitle, "category", logCategory, "hash", netutil.SanitizeLogValue(expectedInfoHash))
+		return &TorrentAlreadyPresentError{Hash: expectedInfoHash}
+	}
 	if err != nil {
 		slog.Warn("qBittorrent torrent submission failed", "title", logTitle, "category", logCategory, "error", netutil.SanitizeSensitiveText(err.Error()))
 		return err
@@ -345,6 +367,9 @@ func (q *QBittorrentClient) addTorrentURL(torrentURL, savePath, category string)
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, fmt.Errorf("read add torrent response: %w", err)
+	}
+	if resp.StatusCode == http.StatusConflict {
+		return nil, fmt.Errorf("%w (add torrent HTTP 409)", ErrTorrentAlreadyPresent)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("add torrent HTTP %d: %s", resp.StatusCode, string(body))
@@ -391,6 +416,9 @@ func (q *QBittorrentClient) addTorrentFile(torrent fetchedTorrent, savePath, cat
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, fmt.Errorf("read add torrent response: %w", err)
+	}
+	if resp.StatusCode == http.StatusConflict {
+		return nil, fmt.Errorf("%w (add torrent HTTP 409)", ErrTorrentAlreadyPresent)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("add torrent HTTP %d: %s", resp.StatusCode, string(body))

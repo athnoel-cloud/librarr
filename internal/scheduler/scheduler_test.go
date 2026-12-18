@@ -12,6 +12,7 @@ import (
 
 	"github.com/JeremiahM37/librarr/internal/config"
 	"github.com/JeremiahM37/librarr/internal/db"
+	"github.com/JeremiahM37/librarr/internal/download"
 	"github.com/JeremiahM37/librarr/internal/models"
 	"github.com/JeremiahM37/librarr/internal/quality"
 	"github.com/JeremiahM37/librarr/internal/webhook"
@@ -61,6 +62,8 @@ type fakeDownloader struct {
 	grabs []grab
 	fail  error
 	seq   int
+	// present lists torrent URLs the fake client already holds (HTTP 409).
+	present map[string]bool
 }
 
 func (f *fakeDownloader) StartAnnasDownloadFor(md5, title string, wantedID int64) (*models.DownloadJob, error) {
@@ -76,6 +79,9 @@ func (f *fakeDownloader) StartTorrentDownload(torrentURL, title, savePath, categ
 	defer f.mu.Unlock()
 	if f.fail != nil {
 		return f.fail
+	}
+	if f.present[torrentURL] {
+		return &download.TorrentAlreadyPresentError{Hash: expectedInfoHash}
 	}
 	f.grabs = append(f.grabs, grab{kind: "torrent", url: torrentURL, title: title, hash: expectedInfoHash, savePath: savePath, category: category})
 	return nil
@@ -732,5 +738,49 @@ func TestRun_LanguageRequireRejectsOtherTaggedLanguagesOnly(t *testing.T) {
 	f.srch.results["Primal Hunter 5"] = []models.SearchResult{untagged}
 	if stats := f.s.RunCtx(context.Background()); stats.Grabbed != 1 {
 		t.Fatalf("an untagged release must still be grabbed in require mode: %+v", stats)
+	}
+}
+
+// A release qBittorrent already holds (409) is blocklisted and the next
+// acceptable one is grabbed; the next scan does not offer the first again.
+func TestRun_ReleaseAlreadyInClientFallsBackToTheNextOne(t *testing.T) {
+	f := newSchedFixture(t)
+	f.cfg.QBSavePath, f.cfg.QBCategory = "/downloads/books", "librarr"
+	f.want("Primal Hunter", "", "ebook")
+	first := res("Primal.Hunter.Tome.1.FR.[EPUB]", "torrent", "epub", 95, "http://prowlarr:9696/1/download?link=t1")
+	first.DownloadProtocol, first.InfoHash = "torrent", "1111111111111111111111111111111111111111"
+	second := res("Primal.Hunter.Tome.2.FR.[EPUB]", "torrent", "epub", 85, "http://prowlarr:9696/1/download?link=t2")
+	second.DownloadProtocol, second.InfoHash = "torrent", "2222222222222222222222222222222222222222"
+	f.srch.results["Primal Hunter"] = []models.SearchResult{first, second}
+	f.dl.present = map[string]bool{first.DownloadURL: true}
+
+	if stats := f.s.RunCtx(context.Background()); stats.Grabbed != 1 {
+		t.Fatalf("stats: %+v", stats)
+	}
+	if g := f.dl.last(); g.url != second.DownloadURL {
+		t.Fatalf("grabbed %+v, want the second release", g)
+	}
+	if !f.db.IsBlocklisted("", first.InfoHash) {
+		t.Fatal("the release already in the client must be blocklisted")
+	}
+}
+
+// When every acceptable release is already in the client the scan records a
+// search outcome, not a grab error, and grabs nothing.
+func TestRun_AllReleasesAlreadyInClient(t *testing.T) {
+	f := newSchedFixture(t)
+	f.want("Dandadan", "", "manga")
+	r := res("Dandadan.T22.FR.[CBZ]", "torrent", "cbz", 90, "http://prowlarr:9696/1/download?link=t22")
+	r.DownloadProtocol, r.InfoHash = "torrent", "3333333333333333333333333333333333333333"
+	f.srch.results["Dandadan"] = []models.SearchResult{r}
+	f.dl.present = map[string]bool{r.DownloadURL: true}
+
+	stats := f.s.RunCtx(context.Background())
+	if stats.Grabbed != 0 || len(f.dl.grabs) != 0 {
+		t.Fatalf("stats %+v grabs %+v, want nothing grabbed", stats, f.dl.grabs)
+	}
+	stats = f.s.RunCtx(context.Background())
+	if stats.Matched != 0 {
+		t.Fatalf("second scan matched the blocklisted release again: %+v", stats)
 	}
 }
