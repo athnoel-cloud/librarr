@@ -148,3 +148,103 @@ func (k *kavitaVolumes) Owned(ctx context.Context, title, mediaType string) (map
 	}
 	return owned, matched && len(owned) > 0
 }
+
+// Kavita is the exported face of the Kavita client for the API: series
+// lookups for the work page and the cover relay. The token never leaves the
+// server.
+type Kavita = kavitaVolumes
+
+// NewKavita returns a Kavita client, or nil when Kavita is not configured.
+func NewKavita(cfg *config.Config) *Kavita {
+	k := newKavitaVolumes(cfg)
+	if !k.enabled() {
+		return nil
+	}
+	return k
+}
+
+// SeriesKey is the normalised series name used to match works, wanted rows
+// and Kavita series.
+func SeriesKey(s string) string { return seriesKey(s) }
+
+// KavitaSeries is what the work page shows of a Kavita series.
+type KavitaSeries struct {
+	SeriesID  int
+	LibraryID int
+	Owned     map[int]bool
+}
+
+// Series looks a work up in Kavita: the first matching series (for its link
+// and cover) and the union of the volumes of every matching one.
+func (k *kavitaVolumes) Series(ctx context.Context, title, mediaType string) (KavitaSeries, bool) {
+	out := KavitaSeries{Owned: map[int]bool{}}
+	if !k.enabled() || mediaType == "audiobook" {
+		return out, false
+	}
+	token, err := k.login(ctx)
+	if err != nil {
+		return out, false
+	}
+	var found struct {
+		Series []struct {
+			SeriesID  int    `json:"seriesId"`
+			Name      string `json:"name"`
+			LibraryID int    `json:"libraryId"`
+		} `json:"series"`
+	}
+	if err := k.get(ctx, token, "/api/Search/search?queryString="+url.QueryEscape(title), &found); err != nil {
+		return out, false
+	}
+	want, lib := seriesKey(title), k.libraryFor(mediaType)
+	for _, s := range found.Series {
+		if seriesKey(s.Name) != want || (lib != 0 && s.LibraryID != lib) {
+			continue
+		}
+		if out.SeriesID == 0 {
+			out.SeriesID, out.LibraryID = s.SeriesID, s.LibraryID
+		}
+		var vols []struct {
+			MinNumber float64 `json:"minNumber"`
+			MaxNumber float64 `json:"maxNumber"`
+		}
+		if err := k.get(ctx, token, fmt.Sprintf("/api/Series/volumes?seriesId=%d", s.SeriesID), &vols); err != nil {
+			continue
+		}
+		for _, v := range vols {
+			if v.MinNumber < 1 || v.MaxNumber > 10000 {
+				continue
+			}
+			for n := int(math.Floor(v.MinNumber)); n <= int(math.Floor(v.MaxNumber)); n++ {
+				out.Owned[n] = true
+			}
+		}
+	}
+	return out, out.SeriesID != 0
+}
+
+// Image fetches a Kavita cover ("series-cover" or "volume-cover") for the
+// relay. The caller closes the body.
+func (k *kavitaVolumes) Image(ctx context.Context, kind string, id int) (*http.Response, error) {
+	token, err := k.login(ctx)
+	if err != nil {
+		return nil, err
+	}
+	param := "seriesId"
+	if kind == "volume-cover" {
+		param = "volumeId"
+	}
+	req, err := http.NewRequestWithContext(ctx, "GET", fmt.Sprintf("%s/api/image/%s?%s=%d", strings.TrimRight(k.cfg.KavitaURL, "/"), kind, param, id), nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := k.client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		resp.Body.Close()
+		return nil, fmt.Errorf("kavita image HTTP %d", resp.StatusCode)
+	}
+	return resp, nil
+}

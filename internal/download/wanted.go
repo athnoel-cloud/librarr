@@ -228,7 +228,10 @@ func retireSuperseded(database *db.DB, organizer *organize.Organizer, cfg *confi
 var volumeInName = regexp.MustCompile(`(?i)(?:^|[^a-z])(?:tome|vol(?:ume)?|t|book|livre|#)[ ._-]*0*([0-9]{1,4})(?:[^0-9]|$)`)
 
 // fileVolume reports the volume number in a library file name, if any.
-func fileVolume(path string) (int, bool) {
+func fileVolume(path string) (int, bool) { return FileVolume(path) }
+
+// FileVolume reports the volume number in a library file name, if any.
+func FileVolume(path string) (int, bool) {
 	m := volumeInName.FindStringSubmatch(filepath.Base(path))
 	if m == nil {
 		return 0, false
