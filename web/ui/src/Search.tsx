@@ -944,12 +944,21 @@ export function Search({
       : null;
     const marker = /^[^a-z0-9]*(?:(?:tome|vol(?:ume)?|t|book|livre|#)[^a-z0-9]*)?0*(\d{1,3})(?!\d)([^a-z0-9]*(?:a|à|-|to|et)[^a-z0-9]*0*\d{1,3}(?!\d))?/i;
     const loose = /(?:^|[^a-z0-9])(?:tome|vol(?:ume)?|t|book|livre)[^a-z0-9]*0*(\d{1,3})(?!\d)/i;
-    return (title: string): number | "pack" | null => {
+    return (title: string): number | "pack" | "chapter" | null => {
       const plain = title.normalize("NFD").replace(/[̀-ͯ]/g, "");
       if (/\b(int[eé]grale|complete|coffret|omnibus|books?\s*\d+\s*-\s*\d+)\b/i.test(plain)) return "pack";
       const after = head ? (plain.match(head)?.[1] ?? "") : "";
       const v = after.match(marker);
-      if (v && !/^(19|20)\d\d$/.test(v[1] ?? "")) return v[2] ? "pack" : Number(v[1]);
+      if (v && !/^(19|20)\d\d$/.test(v[1] ?? "")) {
+        if (v[2]) return "pack";
+        const n = Number(v[1]);
+        // A bare number after the title is a chapter when it is large or
+        // the release says so (scans: "Dandadan 193.1 Bonus Chapter").
+        const marked = /^[^a-z0-9]*(?:tome|vol|t|book|livre|#)/i.test(after);
+        if (!marked && (n >= 100 || /\b(ch(ap(ter|itre)?)?\.?|scan)\b/i.test(plain) || /^[^a-z0-9]*\d+\.\d/.test(after))) return "chapter";
+        return n;
+      }
+      if (/\b(chap(ter|itre)?|ch\.)\s*\d+/i.test(plain)) return "chapter";
       const l = plain.match(loose);
       return l ? Number(l[1]) : null;
     };
@@ -983,7 +992,7 @@ export function Search({
   };
   const groups = useMemo(() => {
     if (!answered) return null;
-    type G = { key: string; label: number | "pack" | "other" | "audio"; owned: boolean; items: typeof rendered };
+    type G = { key: string; label: number | "pack" | "other" | "audio" | "chapter"; owned: boolean; items: typeof rendered };
     const byKey = new Map<string, G>();
     for (const entry of rendered) {
       const audio = media === "ebook" && isAudio(entry.result);
@@ -1000,7 +1009,7 @@ export function Search({
     const pref = (e: (typeof rendered)[number]) => (e.lang?.code === "fr" ? 0 : e.lang?.code === "multi" ? 1 : 2);
     for (const g of all) g.items = [...g.items].sort((a, b) => pref(a) - pref(b));
     const rank = (g: G) =>
-      (g.owned ? 1e7 : 0) + (g.label === "pack" ? 1e6 : g.label === "other" ? 2e6 : g.label === "audio" ? 3e6 : (g.label as number));
+      (g.owned ? 1e7 : 0) + (g.label === "pack" ? 1e6 : g.label === "other" ? 2e6 : g.label === "chapter" ? 2.5e6 : g.label === "audio" ? 3e6 : (g.label as number));
     return all.sort((a, b) => rank(a) - rank(b));
   }, [rendered, answered, owned, volParse, media]);
   const filtersActive =
@@ -1700,9 +1709,11 @@ export function Search({
                     ? t("grp_other")
                     : g.label === "audio"
                       ? t("grp_audio")
+                      : g.label === "chapter"
+                        ? t("grp_chapters")
                       : t("grp_volume", { n: g.label });
               // Owned volumes and audiobooks in the books tab start folded.
-              const folded = g.owned || g.label === "audio";
+              const folded = g.owned || g.label === "audio" || g.label === "chapter";
               const visible = open ? g.items : folded ? [] : g.items.slice(0, 1);
               return (
                 <section key={g.key} className="rl-group" aria-label={label}>
@@ -1711,7 +1722,7 @@ export function Search({
                       {label}
                       {g.owned && <em>✓ {t("grp_owned")}</em>}
                     </span>
-                    <span>{g.items.length === 1 ? t("grp_one_version") : t("grp_n_versions", { n: g.items.length })}</span>
+                    <span className="rl-group-n">{g.items.length === 1 ? t("grp_one_version") : t("grp_n_versions", { n: g.items.length })}</span>
                   </h3>
                   {visible.map(({ result, lang }) => {
                     const key = keyOf(result);

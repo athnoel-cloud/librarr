@@ -3,6 +3,7 @@ export const catalog = {
   en: {
     grp_pack_one: "pack",
     grp_audio: "Audiobooks (other tab)",
+    grp_chapters: "Single chapters (scans)",
     grp_owned: "already in your library",
     grp_show: "Show the {n} releases",
     why_fr: "French",
@@ -823,6 +824,7 @@ export const catalog = {
   fr: {
     grp_pack_one: "pack",
     grp_audio: "Livres audio (autre onglet)",
+    grp_chapters: "Chapitres isolés (scans)",
     grp_owned: "déjà dans ta bibliothèque",
     grp_show: "Afficher les {n} versions",
     why_fr: "VF",
