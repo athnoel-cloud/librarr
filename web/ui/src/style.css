@@ -6,9 +6,9 @@
 #tab-settings select,
 #tab-wishlist input:not([type="checkbox"]),
 #tab-wishlist select {
-  background: #1e293b;
-  color: #e2e8f0;
-  border: 1px solid #475569;
+  background: #2e2c28;
+  color: #dcd9d1;
+  border: 1px solid #615d55;
   border-radius: 0.5rem;
   padding: 0.5rem;
   max-width: 100%;
@@ -16,16 +16,16 @@
 }
 #tab-settings input[type="checkbox"],
 #tab-wishlist input[type="checkbox"] {
-  accent-color: #6366f1;
+  accent-color: #d98a14;
   margin-right: 0.5rem;
 }
 /* Legacy flat buttons; ui.tsx components carry data-variant and style themselves. */
 #tab-settings button:not([data-variant]),
 #tab-wishlist button:not([data-variant]) {
-  background: #334155;
+  background: #46433d;
   border-radius: 0.5rem;
   padding: 0.5rem 0.75rem;
-  color: #e2e8f0;
+  color: #dcd9d1;
 }
 #tab-settings button:not([data-variant]):disabled,
 #tab-wishlist button:not([data-variant]):disabled {
@@ -37,8 +37,8 @@
   gap: 1rem;
 }
 #quality-profiles-list article {
-  background: #0f172a;
-  border: 1px solid #334155;
+  background: #1c1b18;
+  border: 1px solid #46433d;
   border-radius: 0.75rem;
   padding: 1rem;
   display: grid;
@@ -54,8 +54,8 @@
   width: 6rem;
 }
 #tab-settings [data-author-id] {
-  background: #0f172a;
-  border: 1px solid #334155;
+  background: #1c1b18;
+  border: 1px solid #46433d;
   border-radius: 0.75rem;
   padding: 1rem;
   margin-top: 0.75rem;
@@ -75,8 +75,8 @@
 }
 #wishlist-form {
   padding: 1rem;
-  background: #0f172a;
-  border: 1px solid #334155;
+  background: #1c1b18;
+  border: 1px solid #46433d;
   border-radius: 0.75rem;
 }
 #wishlist-list {
@@ -91,7 +91,7 @@
   max-width: calc(100vw - 2rem);
 }
 #main-nav .nav-tab.active {
-  background: #4338ca;
+  background: #8f520b;
   color: white;
   border-radius: 0.5rem 0.5rem 0 0;
 }
@@ -128,11 +128,11 @@
 /* Category filters remain separate, tappable controls at every width. */
 .library-toolbar { display:flex; flex-wrap:wrap; align-items:center; gap:1rem; margin-bottom:1rem; }
 .library-categories { display:flex; flex-wrap:wrap; gap:0.5rem; }
-.library-category { min-height:44px; padding:0.5rem 0.75rem; border:1px solid #475569; border-radius:0.5rem; background:#1e293b; color:#cbd5e1; font-size:0.875rem; line-height:1.25rem; font-weight:500; cursor:pointer; }
-.library-category:hover { background:#334155; }
-.library-category[aria-pressed="true"] { background:#312e81; border-color:#818cf8; color:#e0e7ff; }
-.library-category:focus-visible, #library-search:focus-visible { outline:2px solid #a5b4fc; outline-offset:2px; }
-#library-search { margin-left:auto; min-width:0; width:16rem; max-width:100%; min-height:44px; padding:0.5rem 0.75rem; border:1px solid #475569; border-radius:0.5rem; background:#0f172a; color:#e2e8f0; font-size:1rem; }
+.library-category { min-height:44px; padding:0.5rem 0.75rem; border:1px solid #615d55; border-radius:0.5rem; background:#2e2c28; color:#c4bfb5; font-size:0.875rem; line-height:1.25rem; font-weight:500; cursor:pointer; }
+.library-category:hover { background:#46433d; }
+.library-category[aria-pressed="true"] { background:#5f3610; border-color:#efa32e; color:#fdecc8; }
+.library-category:focus-visible, #library-search:focus-visible { outline:2px solid #f7bd55; outline-offset:2px; }
+#library-search { margin-left:auto; min-width:0; width:16rem; max-width:100%; min-height:44px; padding:0.5rem 0.75rem; border:1px solid #615d55; border-radius:0.5rem; background:#1c1b18; color:#dcd9d1; font-size:1rem; }
 @media(max-width:640px) { .library-toolbar { gap:0.75rem; } #library-search { width:100%; margin-left:0; } }
 
 /* Release names are shown whole, in the list and on the cards: they wrap
@@ -145,4 +145,4 @@
 }
 /* Library item detail: a centred sheet on desktop, full width on phones. */
 .library-item-detail { width:min(44rem, calc(100vw - 2rem)); max-height:calc(100dvh - 2rem); overflow:auto; }
-.library-item-detail::backdrop { background:rgb(2 6 23 / 0.75); }
+.library-item-detail::backdrop { background:rgb(19 18 16 / 0.8); }
