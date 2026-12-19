@@ -21,7 +21,7 @@ import {
   type WishlistItem,
 } from "./api";
 import { Library } from "./Library";
-import { Home, WorkPage, WorksLibrary } from "./Works";
+import { Followed, Home, WorkPage, WorksLibrary } from "./Works";
 import { Downloads, activeStatuses } from "./Downloads";
 import { AuthSettings } from "./AuthSettings";
 import { AccountSettings } from "./AccountSettings";
@@ -51,6 +51,7 @@ type Tab =
   | "work"
   | "downloads"
   | "wishlist"
+  | "wanted"
   | "settings";
 // One URL per screen (hash routes), so the back gesture and a reload keep
 // the place. Filters ride along in the query string.
@@ -67,6 +68,7 @@ const tabHash: Record<Tab, string> = {
   work: "#/bibliotheque",
   downloads: "#/telechargements",
   wishlist: "#/suivis",
+  wanted: "#/suivis/detail",
   settings: "#/reglages",
 };
 function parseRoute(hash: string): Route {
@@ -82,6 +84,7 @@ function parseRoute(hash: string): Route {
     "/fichiers": "files",
     "/telechargements": "downloads",
     "/suivis": "wishlist",
+    "/suivis/detail": "wanted",
     "/reglages": "settings",
   };
   return { tab: byPath[path] ?? "home", work: "", params };
@@ -166,7 +169,8 @@ function App(): React.JSX.Element {
     ["downloads", "#/telechargements", t("nav_downloads"), icons.downloads, t("rl_tab_downloads")],
   ];
   const navOn = (key: Tab) =>
-    tab === key || (key === "library" && (tab === "work" || tab === "files"));
+    tab === key || (key === "library" && (tab === "work" || tab === "files")) ||
+    (key === "wishlist" && tab === "wanted");
   const [mobileNav, setMobileNav] = useState(false);
   const [navVersion, setNavVersion] = useState(0);
   const [searchIntent, setSearchIntent] = useState<SearchIntent>();
@@ -435,6 +439,20 @@ function App(): React.JSX.Element {
           />
         )}
         {tab === "wishlist" && (
+          <Followed
+            admin={auth.role === "admin"}
+            go={go}
+            setNotice={setNotice}
+            onDetailed={() => go("#/suivis/detail")}
+            searchFor={(query, media) => {
+              setSearchIntent({ query, media, sequence: Date.now() });
+              go("#/recherche");
+            }}
+          />
+        )}
+        {tab === "wanted" && (
+          <>
+          <button className="rl-link" onClick={() => go("#/suivis")}>‹ {t("rl_followed_view")}</button>
           <Wanted
             key={navVersion}
             admin={auth.role === "admin"}
@@ -444,6 +462,7 @@ function App(): React.JSX.Element {
               go("#/recherche");
             }}
           />
+          </>
         )}
         {tab === "settings" && (
           <Settings
