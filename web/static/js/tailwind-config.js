@@ -1,9 +1,9 @@
-// Librarr fork theme "prune de nuit": aubergine neutrals, a magenta-raspberry
-// accent (hue kept away from the amber/red/green/blue status colours) and a
-// lavender secondary. Component classes keep their Tailwind names (slate-*,
-// indigo-*, purple-*); only the scales behind them change here.
-// Contrasts (WCAG, scripted): slate-100/950 15.85, slate-400/850 6.00,
-// white/indigo-600 5.51, white/purple-600 4.86, indigo-400/slate-900 6.27.
+// Librarr fork theme "aurore": neutral graphite, violet accent, rose secondary.
+// Component classes keep their Tailwind names (slate-*, indigo-*, purple-*);
+// only the scales behind them change here. The ambience (halo background,
+// glass header, gradient primary buttons, raised cards) lives in app.css.
+// Contrasts (WCAG, scripted): slate-100/950 16.3, slate-400/800 5.6,
+// white/indigo-600 5.7, white/purple-600 4.8, indigo-400/slate-900 5.8.
 tailwind.config = {
   darkMode: 'class',
   theme: {
@@ -11,18 +11,18 @@ tailwind.config = {
       fontFamily: { sans: ['Inter', 'system-ui', 'sans-serif'] },
       colors: {
         slate: {
-          50: '#f8f6f9', 100: '#eeeaf1', 200: '#ddd6e2', 300: '#c6bccd',
-          400: '#a497ad', 500: '#7e7288', 600: '#5a4e63', 700: '#3f3547',
-          800: '#2c2432', 850: '#231c28', 900: '#1c1620', 950: '#141016',
+          50: '#fafafb', 100: '#f1f0f4', 200: '#e0dfe6', 300: '#c7c5d0',
+          400: '#a7a4b3', 500: '#82808e', 600: '#5e5c69', 700: '#43414d',
+          800: '#2e2d36', 850: '#25242c', 900: '#1d1c23', 950: '#141318',
         },
         indigo: {
-          50: '#fcf0f6', 100: '#faddec', 200: '#f5c0dc', 300: '#f2a4ce',
-          400: '#e771b6', 500: '#d74ca2', 600: '#b83087', 700: '#982470',
-          800: '#791f58', 900: '#5d1a44', 950: '#380c27',
+          50: '#f6f1ff', 100: '#ece2ff', 200: '#dac8ff', 300: '#c3a6ff',
+          400: '#a881fb', 500: '#9061f3', 600: '#7646dc', 700: '#6136bf',
+          800: '#4c2c96', 900: '#3a2474', 950: '#23154a',
         },
         purple: {
-          400: '#b9a4f5', 500: '#9b80ec', 600: '#7a5dd2', 700: '#6a4fbd',
-          800: '#553f97', 900: '#3f2f70',
+          400: '#f27fb8', 500: '#e85a9f', 600: '#c93a80', 700: '#a92d6a',
+          800: '#872555', 900: '#661e42',
         },
       }
     }

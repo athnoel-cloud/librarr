@@ -1,8 +1,8 @@
   /* Scrollbar */
   ::-webkit-scrollbar { width: 8px; height: 8px; }
-  ::-webkit-scrollbar-track { background: #1c1620; }
-  ::-webkit-scrollbar-thumb { background: #3f3547; border-radius: 4px; }
-  ::-webkit-scrollbar-thumb:hover { background: #5a4e63; }
+  ::-webkit-scrollbar-track { background: #1d1c23; }
+  ::-webkit-scrollbar-thumb { background: #43414d; border-radius: 4px; }
+  ::-webkit-scrollbar-thumb:hover { background: #5e5c69; }
 
   /* Tab transitions */
   .tab-content { display: none; animation: fadeIn 0.2s ease-out; }
@@ -16,7 +16,7 @@
   .result-row:hover { transform: none; box-shadow: none; }
 
   /* Skeleton shimmer */
-  .skeleton { background: linear-gradient(90deg, #2c2432 25%, #3f3547 50%, #2c2432 75%); background-size: 200% 100%; animation: shimmer 1.5s infinite; }
+  .skeleton { background: linear-gradient(90deg, #2e2d36 25%, #43414d 50%, #2e2d36 75%); background-size: 200% 100%; animation: shimmer 1.5s infinite; }
   @keyframes shimmer { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
 
   /* Toast animation */
@@ -29,8 +29,8 @@
   .progress-bar { transition: width 0.5s ease; }
 
   /* Active nav indicator */
-  .nav-tab.active { border-color: #d74ca2; color: #faddec; }
-  .sub-tab.active { background: #5d1a44; color: #f5c0dc; }
+  .nav-tab.active { border-color: #9061f3; color: #ece2ff; }
+  .sub-tab.active { background: #3a2474; color: #dac8ff; }
 
   /* Cover placeholder gradients */
   .cover-placeholder { display: flex; align-items: center; justify-content: center; font-size: 2rem; font-weight: 700; color: rgba(255,255,255,0.7); }
@@ -58,10 +58,10 @@
   @media (max-width: 640px) {
     /* Hamburger menu toggle */
     .hamburger-btn { display: flex; align-items: center; justify-content: center; padding: 0.5rem; }
-    #main-nav { display: none; flex-direction: column; position: absolute; top: 100%; left: 0; right: 0; background: #1c1620; border-bottom: 1px solid #2c2432; padding: 0.5rem; z-index: 40; gap: 0; }
+    #main-nav { display: none; flex-direction: column; position: absolute; top: 100%; left: 0; right: 0; background: #1d1c23; border-bottom: 1px solid #2e2d36; padding: 0.5rem; z-index: 40; gap: 0; }
     #main-nav.mobile-open { display: flex; }
     #main-nav .nav-tab { border-bottom: none; border-left: 3px solid transparent; padding: 0.75rem 1rem; width: 100%; text-align: left; font-size: 0.95rem; }
-    #main-nav .nav-tab.active { border-left-color: #d74ca2; border-bottom: none; }
+    #main-nav .nav-tab.active { border-left-color: #9061f3; border-bottom: none; }
 
     /* Header adjustments */
     header .max-w-7xl { position: relative; }
@@ -88,3 +88,56 @@
     main.flex-1 { padding-left: 0.75rem; padding-right: 0.75rem; }
   }
 
+
+  /* ---- Ambience "aurore" (fork) ----------------------------------------
+     Depth instead of flat grey: a soft halo behind the page, a translucent
+     header, gradient primary actions and raised cards. Contrasts of white
+     on the gradient: 5.7 (violet end) to 4.8 (rose end). */
+  body {
+    background-image:
+      radial-gradient(1100px 560px at 8% -8%, rgb(118 70 220 / .24), transparent 60%),
+      radial-gradient(900px 520px at 100% 0%, rgb(201 58 128 / .16), transparent 58%),
+      radial-gradient(900px 640px at 50% 115%, rgb(118 70 220 / .12), transparent 60%);
+    background-attachment: fixed;
+  }
+  #root > div > header, body header.bg-slate-900 {
+    background-color: rgb(29 28 35 / .62) !important;
+    -webkit-backdrop-filter: blur(14px) saturate(140%);
+    backdrop-filter: blur(14px) saturate(140%);
+    position: sticky; top: 0; z-index: 40;
+    border-bottom-color: rgb(255 255 255 / .06) !important;
+  }
+  body header.bg-slate-900::after {
+    content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 1px;
+    background: linear-gradient(90deg, transparent, #7646dc 25%, #c93a80 75%, transparent);
+    opacity: .8; pointer-events: none;
+  }
+  body header h1 {
+    background: linear-gradient(90deg, #f1f0f4, #dac8ff 55%, #f27fb8);
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+  }
+  .bg-indigo-600, [data-variant="primary"] {
+    background-image: linear-gradient(135deg, #7646dc, #c93a80);
+    box-shadow: 0 6px 18px -8px rgb(201 58 128 / .6);
+    transition: transform .15s ease, box-shadow .15s ease, filter .15s ease;
+  }
+  .bg-indigo-600:hover, [data-variant="primary"]:hover {
+    filter: brightness(1.08); transform: translateY(-1px);
+    box-shadow: 0 10px 22px -8px rgb(201 58 128 / .7);
+  }
+  .rounded-xl.bg-slate-900, .rounded-lg.bg-slate-900 {
+    background-color: rgb(29 28 35 / .74);
+    background-image: linear-gradient(180deg, rgb(255 255 255 / .04), rgb(255 255 255 / .01));
+    border-color: rgb(255 255 255 / .08) !important;
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / .04), 0 12px 30px -20px rgb(0 0 0 / .9);
+    transition: border-color .2s ease, transform .2s ease;
+  }
+  .rounded-xl.bg-slate-900:hover { border-color: rgb(168 129 251 / .38) !important; }
+  input:focus-visible, select:focus-visible, textarea:focus-visible {
+    outline: none; border-color: #a881fb !important;
+    box-shadow: 0 0 0 3px rgb(118 70 220 / .35);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .bg-indigo-600, [data-variant="primary"], .rounded-xl.bg-slate-900 { transition: none; }
+    .bg-indigo-600:hover, [data-variant="primary"]:hover { transform: none; }
+  }
