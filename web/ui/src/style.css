@@ -286,3 +286,16 @@ body { background: var(--rl-bg); }
   .rl-cover, .rl-card:hover .rl-cover { transition: none; transform: none; }
   .rl-sk { animation: none; }
 }
+.rl-hero-in > .min-w-0 { flex: 1; }
+.rl-actions .rl-btn { white-space: normal; text-align: center; }
+@media (max-width: 480px) { .rl-actions .rl-btn { flex: 1 1 100%; } }
+.rl-state { position: absolute; bottom: 6px; left: 6px; width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; font-size: 13px; font-weight: 700; background: rgb(20 21 24 / .88); color: var(--rl-text); }
+.rl-state.dl { background: var(--rl-accent); color: var(--rl-on-accent); }
+.rl-state.bad { background: var(--rl-danger); color: #fff; }
+button.rl-card { background: none; border: 0; padding: 0; font: inherit; cursor: pointer; }
+.rl-sheet-bg { position: fixed; inset: 0; z-index: 60; background: rgb(0 0 0 / .6); display: flex; align-items: flex-end; justify-content: center; }
+.rl-sheet { width: 100%; max-width: 560px; max-height: 85vh; overflow: auto; padding: 20px 16px calc(20px + env(safe-area-inset-bottom)); border-radius: 16px 16px 0 0; background: var(--rl-s2); border: 1px solid var(--rl-border); box-shadow: 0 12px 32px rgb(0 0 0 / .5); }
+@media (min-width: 640px) { .rl-sheet-bg { align-items: center; } .rl-sheet { border-radius: 16px; } }
+.rl-sheet-t { font: 600 20px/1.2 var(--rl-serif); margin: 0 0 4px; color: var(--rl-text); }
+.rl-sheet-detail { font-size: 13px; color: var(--rl-text2); background: var(--rl-s1); border-radius: 8px; padding: 10px 12px; margin: 12px 0; overflow-wrap: anywhere; }
+.rl-sheet-actions { display: grid; gap: 8px; margin-top: 12px; }

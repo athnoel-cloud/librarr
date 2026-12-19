@@ -83,9 +83,6 @@ export function WorkCard({ work, sub }: { work: Work; sub?: string }) {
   return (
     <a className="rl-card" href={`#/oeuvre/${encodeURIComponent(work.key)}`}>
       <Cover title={work.title} src={work.cover_url}>
-        {work.volumes.length > 1 && (
-          <span className="rl-chip">{work.volumes.length}</span>
-        )}
       </Cover>
       <div className="rl-t">{work.title}</div>
       {sub && <div className="rl-s">{sub}</div>}
@@ -271,7 +268,7 @@ export function Home({
           more={{ label: t("rl_see_all"), href: "#/bibliotheque?f=series" }}
         >
           {series.slice(0, 12).map((w) => (
-            <WorkCard key={w.key} work={w} sub={t("rl_n_volumes", { n: w.volumes.length })} />
+            <WorkCard key={w.key} work={w} sub={t("rl_n_files", { n: w.count })} />
           ))}
         </Row>
       )}
@@ -372,7 +369,7 @@ export function WorksLibrary({
             <WorkCard
               key={w.key}
               work={w}
-              sub={w.volumes.length > 1 ? t("rl_n_volumes", { n: w.volumes.length }) : w.author}
+              sub={w.volumes.length > 1 ? t("rl_n_files", { n: w.count }) : w.author}
             />
           ))}
         </div>
@@ -390,7 +387,7 @@ export function WorkPage({
   setNotice: (m: string) => void;
   searchFor: SearchFor;
 }) {
-  const { t, locale } = useTranslation();
+  const { t } = useTranslation();
   const [data, setData] = useState<WorkDetail | null>(null);
   const [missing404, setMissing404] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -486,9 +483,7 @@ export function WorkPage({
           {data.wanted && (
             <div className="rl-followed">
               ♥ {t("rl_followed_auto")}
-              {data.wanted.last_result
-                ? ` · ${translateReason(locale, data.wanted.last_result)}`
-                : ""}
+              
             </div>
           )}
           {data.kavita_unavailable && <p className="rl-muted">{t("rl_kavita_partial")}</p>}
@@ -551,6 +546,165 @@ export function WorkPage({
           );
         })}
       </div>
+    </div>
+  );
+}
+
+const norm = (s: string) =>
+  s
+    .normalize("NFD")
+    .replace(/[̀-ͯ]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+
+// Followed (wishlist) as covers: one card per followed title with its state
+// in plain words; touching it opens the work page when the library already
+// holds the work, else a sheet with the actions. The detailed list stays one
+// tap away.
+export function Followed({
+  admin,
+  go,
+  setNotice,
+  searchFor,
+  onDetailed,
+}: {
+  admin: boolean;
+  go: Go;
+  setNotice: (m: string) => void;
+  searchFor: SearchFor;
+  onDetailed: () => void;
+}) {
+  const { t, locale } = useTranslation();
+  const [items, setItems] = useState<WishlistItem[] | null>(null);
+  const [works, setWorks] = useState<Work[]>([]);
+  const [open, setOpen] = useState<WishlistItem | null>(null);
+  const load = () =>
+    api<{ items?: WishlistItem[] } | WishlistItem[]>("/api/wishlist")
+      .then((w) => setItems(Array.isArray(w) ? w : (w.items ?? [])))
+      .catch((e) => setNotice(e instanceof Error ? e.message : String(e)));
+  useEffect(() => {
+    void load();
+    api<{ works: Work[] }>("/api/works?type=all")
+      .then((r) => setWorks(r.works ?? []))
+      .catch(() => undefined);
+  }, []);
+  const workFor = (w: WishlistItem) =>
+    works.find((x) => x.media_type === w.media_type && norm(x.title) === norm(w.title));
+  const stateOf = (w: WishlistItem): { label: string; cls: string; mark: string } => {
+    const r = (w.last_result ?? "").toLowerCase();
+    if (w.state === "downloading") return { label: t("rl_st_downloading"), cls: "dl", mark: "⇣" };
+    if (w.state === "satisfied") return { label: t("rl_st_shelved"), cls: "", mark: "✓" };
+    if (/fail|error|http \d|échec/.test(r)) return { label: t("rl_st_problem"), cls: "bad", mark: "!" };
+    return { label: t("rl_st_waiting"), cls: "", mark: "…" };
+  };
+  const act = async (path: string, init: RequestInit, done: string) => {
+    try {
+      await api(path, init);
+      setNotice(done);
+      setOpen(null);
+      await load();
+    } catch (e) {
+      setNotice(e instanceof Error ? e.message : String(e));
+    }
+  };
+  return (
+    <div>
+      <div className="rl-screenhead">
+        <h1 className="rl-screen">{t("rl_tab_follow")}</h1>
+        <button className="rl-link" onClick={onDetailed}>
+          {t("rl_detailed_view")}
+        </button>
+      </div>
+      {!items ? (
+        <div className="rl-grid" aria-busy="true">
+          {Array.from({ length: 9 }, (_, i) => (
+            <div key={i} className="rl-card">
+              <div className="rl-cover rl-sk" />
+            </div>
+          ))}
+        </div>
+      ) : items.length === 0 ? (
+        <p className="rl-muted">{t("rl_nothing_followed")}</p>
+      ) : (
+        <div className="rl-grid">
+          {items.map((w) => {
+            const st = stateOf(w);
+            const work = workFor(w);
+            return (
+              <button
+                key={w.id}
+                className="rl-card text-left"
+                onClick={() => (work ? go(`#/oeuvre/${encodeURIComponent(work.key)}`) : setOpen(w))}
+              >
+                <Cover title={w.title} src={work?.cover_url}>
+                  <span className={`rl-state ${st.cls}`} aria-hidden="true">
+                    {st.mark}
+                  </span>
+                </Cover>
+                <div className="rl-t">{w.title}</div>
+                <div className={`rl-s ${st.cls === "bad" ? "rl-danger" : ""}`}>{st.label}</div>
+              </button>
+            );
+          })}
+        </div>
+      )}
+      {open && (
+        <div className="rl-sheet-bg" onClick={() => setOpen(null)}>
+          <div
+            className="rl-sheet"
+            role="dialog"
+            aria-modal="true"
+            aria-label={open.title}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h2 className="rl-sheet-t">{open.title}</h2>
+            <p className="rl-muted">{stateOf(open).label}</p>
+            {open.last_result && (
+              <p className="rl-sheet-detail">
+                {t("rl_last_try")} : {translateReason(locale, open.last_result)}
+              </p>
+            )}
+            <div className="rl-sheet-actions">
+              {admin && (
+                <button
+                  className="rl-btn rl-btn-p"
+                  onClick={() =>
+                    void act(
+                      `/api/wishlist/${open.id}/search`,
+                      { method: "POST", body: JSON.stringify({ dry_run: false }) },
+                      t("rl_search_started"),
+                    )
+                  }
+                >
+                  {t("rl_search_now_auto")}
+                </button>
+              )}
+              <button
+                className="rl-btn rl-btn-o"
+                onClick={() => {
+                  setOpen(null);
+                  searchFor(open.title, mediaOf(open.media_type));
+                }}
+              >
+                {t("rl_choose_version")}
+              </button>
+              <button
+                className="rl-btn rl-btn-o rl-danger"
+                onClick={() => {
+                  if (window.confirm(t("rl_confirm_unfollow", { title: open.title })))
+                    void act(`/api/wishlist/${open.id}`, { method: "DELETE" }, t("rl_unfollowed"));
+                }}
+              >
+                {t("rl_unfollow")}
+              </button>
+              <button className="rl-btn rl-btn-o" onClick={() => setOpen(null)}>
+                {t("close")}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
