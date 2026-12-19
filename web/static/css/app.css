@@ -1,8 +1,8 @@
   /* Scrollbar */
   ::-webkit-scrollbar { width: 8px; height: 8px; }
-  ::-webkit-scrollbar-track { background: #1c1b18; }
-  ::-webkit-scrollbar-thumb { background: #46433d; border-radius: 4px; }
-  ::-webkit-scrollbar-thumb:hover { background: #615d55; }
+  ::-webkit-scrollbar-track { background: #1c1620; }
+  ::-webkit-scrollbar-thumb { background: #3f3547; border-radius: 4px; }
+  ::-webkit-scrollbar-thumb:hover { background: #5a4e63; }
 
   /* Tab transitions */
   .tab-content { display: none; animation: fadeIn 0.2s ease-out; }
@@ -16,7 +16,7 @@
   .result-row:hover { transform: none; box-shadow: none; }
 
   /* Skeleton shimmer */
-  .skeleton { background: linear-gradient(90deg, #2e2c28 25%, #46433d 50%, #2e2c28 75%); background-size: 200% 100%; animation: shimmer 1.5s infinite; }
+  .skeleton { background: linear-gradient(90deg, #2c2432 25%, #3f3547 50%, #2c2432 75%); background-size: 200% 100%; animation: shimmer 1.5s infinite; }
   @keyframes shimmer { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
 
   /* Toast animation */
@@ -29,8 +29,8 @@
   .progress-bar { transition: width 0.5s ease; }
 
   /* Active nav indicator */
-  .nav-tab.active { border-color: #d98a14; color: #fdecc8; }
-  .sub-tab.active { background: #5f3610; color: #fbd68c; }
+  .nav-tab.active { border-color: #d74ca2; color: #faddec; }
+  .sub-tab.active { background: #5d1a44; color: #f5c0dc; }
 
   /* Cover placeholder gradients */
   .cover-placeholder { display: flex; align-items: center; justify-content: center; font-size: 2rem; font-weight: 700; color: rgba(255,255,255,0.7); }
@@ -58,10 +58,10 @@
   @media (max-width: 640px) {
     /* Hamburger menu toggle */
     .hamburger-btn { display: flex; align-items: center; justify-content: center; padding: 0.5rem; }
-    #main-nav { display: none; flex-direction: column; position: absolute; top: 100%; left: 0; right: 0; background: #1c1b18; border-bottom: 1px solid #2e2c28; padding: 0.5rem; z-index: 40; gap: 0; }
+    #main-nav { display: none; flex-direction: column; position: absolute; top: 100%; left: 0; right: 0; background: #1c1620; border-bottom: 1px solid #2c2432; padding: 0.5rem; z-index: 40; gap: 0; }
     #main-nav.mobile-open { display: flex; }
     #main-nav .nav-tab { border-bottom: none; border-left: 3px solid transparent; padding: 0.75rem 1rem; width: 100%; text-align: left; font-size: 0.95rem; }
-    #main-nav .nav-tab.active { border-left-color: #d98a14; border-bottom: none; }
+    #main-nav .nav-tab.active { border-left-color: #d74ca2; border-bottom: none; }
 
     /* Header adjustments */
     header .max-w-7xl { position: relative; }
