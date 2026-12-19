@@ -299,3 +299,7 @@ button.rl-card { background: none; border: 0; padding: 0; font: inherit; cursor:
 .rl-sheet-t { font: 600 20px/1.2 var(--rl-serif); margin: 0 0 4px; color: var(--rl-text); }
 .rl-sheet-detail { font-size: 13px; color: var(--rl-text2); background: var(--rl-s1); border-radius: 8px; padding: 10px 12px; margin: 12px 0; overflow-wrap: anywhere; }
 .rl-sheet-actions { display: grid; gap: 8px; margin-top: 12px; }
+.rl-group { display: grid; gap: 8px; padding-bottom: 8px; border-bottom: 1px solid var(--rl-border); }
+.rl-group-h { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin: 12px 0 0; font: 600 18px/1.2 var(--rl-serif); color: var(--rl-text); }
+.rl-group-h span { font: 500 13px Inter, sans-serif; color: var(--rl-text3); }
+.rl-group-more { justify-self: start; min-height: 36px; }

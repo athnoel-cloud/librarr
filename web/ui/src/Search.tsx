@@ -816,6 +816,9 @@ export function Search({
 }) {
   const { t } = useTranslation();
   const [query, setQuery] = useState("");
+  // The query the results answer (the box may already hold the next one).
+  const [answered, setAnswered] = useState("");
+  const [openGroups, setOpenGroups] = useState<Set<string>>(new Set());
   const [media, setMedia] = useState<MediaType>("ebook");
   const [results, setResults] = useState<SearchResult[]>([]);
   const [sort, setSort] = useState<Sort>("relevance");
@@ -882,6 +885,47 @@ export function Search({
         ),
     [annotated, filters, sort],
   );
+  // A series search ("Primal Hunter") answers with many releases of many
+  // volumes: group them by volume, best release first (current sort), the
+  // others folded. Packs and ranges ("T01 à 05", "Books 1-11") get their own
+  // group. Only kicks in when at least two volumes are recognised.
+  const groups = useMemo(() => {
+    const words = answered
+      .toLowerCase()
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .split(/[^a-z0-9]+/)
+      .filter((w) => w && !/^(t|tome|vol|volume|\d+)$/.test(w));
+    if (words.length === 0) return null;
+    const sep = "[^a-z0-9]+";
+    const head = new RegExp(words.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join(sep) + "(.{0,40})", "i");
+    const marker = /^[^a-z0-9]*(?:(?:tome|vol(?:ume)?|t|book|livre|#)[^a-z0-9]*)?0*(\d{1,3})(?!\d)([^a-z0-9]*(?:a|à|-|to|et)[^a-z0-9]*0*\d{1,3}(?!\d))?/i;
+    const loose = /(?:^|[^a-z0-9])(?:tome|vol(?:ume)?|t|book|livre)[^a-z0-9]*0*(\d{1,3})(?!\d)/i;
+    const volOf = (title: string): number | "pack" | null => {
+      const plain = title.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+      if (/\b(int[eé]grale|complete|coffret|omnibus|books?\s*\d+\s*-\s*\d+)\b/i.test(plain)) return "pack";
+      const m = plain.match(head);
+      const after = m?.[1] ?? "";
+      const v = after.match(marker);
+      if (v && !/^(19|20)\d\d$/.test(v[1] ?? "")) return v[2] ? "pack" : Number(v[1]);
+      const l = plain.match(loose);
+      return l ? Number(l[1]) : null;
+    };
+    const byVol = new Map<string, { label: number | "pack" | "other"; items: typeof rendered }>();
+    for (const entry of rendered) {
+      const v = volOf(entry.result.title);
+      const key = v === null ? "other" : String(v);
+      const g = byVol.get(key) ?? { label: v === null ? "other" : v, items: [] };
+      g.items.push(entry);
+      byVol.set(key, g);
+    }
+    const numbered = [...byVol.values()].filter((g) => typeof g.label === "number");
+    if (numbered.length < 2) return null;
+    const rank = (l: number | "pack" | "other") => (l === "pack" ? 1e6 : l === "other" ? 2e6 : l);
+    return [...byVol.entries()]
+      .map(([key, g]) => ({ key, ...g }))
+      .sort((a, b) => rank(a.label) - rank(b.label));
+  }, [rendered, answered]);
   const filtersActive =
     !!filters.lang ||
     !!filters.format ||
@@ -1036,6 +1080,8 @@ export function Search({
   }, [active]);
   async function search(value: string, kind: MediaType) {
     if (!value.trim()) return;
+    setAnswered(value.trim());
+    setOpenGroups(new Set());
     abort.current?.abort();
     const controller = new AbortController();
     abort.current = controller;
@@ -1528,7 +1574,61 @@ export function Search({
             : "flex flex-col gap-3"
         }
       >
-        {rendered.map(({ result, lang }, index) => {
+        {view === "list" && groups
+          ? groups.map((g) => {
+              const open = openGroups.has(g.key);
+              const label =
+                g.label === "pack"
+                  ? t("grp_packs")
+                  : g.label === "other"
+                    ? t("grp_other")
+                    : t("grp_volume", { n: g.label });
+              const visible = open ? g.items : g.items.slice(0, 1);
+              return (
+                <section key={g.key} className="rl-group" aria-label={label}>
+                  <h3 className="rl-group-h">
+                    {label}
+                    <span>{t("grp_n_versions", { n: g.items.length })}</span>
+                  </h3>
+                  {visible.map(({ result, lang }) => {
+                    const key = keyOf(result);
+                    const index = rendered.findIndex((e) => e.result === result);
+                    return (
+                      <ResultRow
+                        key={`${key}:${index}`}
+                        result={result.cover_url || !covers[key] ? result : { ...result, cover_url: covers[key] }}
+                        index={index}
+                        lang={lang}
+                        outcome={outcomes[key]}
+                        blocked={blocked.has(key)}
+                        admin={admin}
+                        onDownload={() => void download(result)}
+                        onDetails={() => setDetail(result)}
+                        onCopy={() => void copyName(result)}
+                        onBlock={() => void block(result)}
+                      />
+                    );
+                  })}
+                  {g.items.length > 1 && (
+                    <button
+                      className="rl-link rl-group-more"
+                      aria-expanded={open}
+                      onClick={() =>
+                        setOpenGroups((old) => {
+                          const next = new Set(old);
+                          if (next.has(g.key)) next.delete(g.key);
+                          else next.add(g.key);
+                          return next;
+                        })
+                      }
+                    >
+                      {open ? t("grp_fold") : t("grp_more", { n: g.items.length - 1 })}
+                    </button>
+                  )}
+                </section>
+              );
+            })
+          : rendered.map(({ result, lang }, index) => {
           const key = keyOf(result);
           const props: RowProps = {
             result: result.cover_url || !covers[key] ? result : { ...result, cover_url: covers[key] },
