@@ -21,6 +21,7 @@ import {
   type WishlistItem,
 } from "./api";
 import { Library } from "./Library";
+import { Home, WorkPage, WorksLibrary } from "./Works";
 import { Downloads, activeStatuses } from "./Downloads";
 import { AuthSettings } from "./AuthSettings";
 import { AccountSettings } from "./AccountSettings";
@@ -42,7 +43,62 @@ import {
 } from "./ui";
 import "./style.css";
 
-type Tab = "search" | "library" | "downloads" | "wishlist" | "settings";
+type Tab =
+  | "home"
+  | "search"
+  | "library"
+  | "files"
+  | "work"
+  | "downloads"
+  | "wishlist"
+  | "settings";
+// One URL per screen (hash routes), so the back gesture and a reload keep
+// the place. Filters ride along in the query string.
+interface Route {
+  tab: Tab;
+  work: string;
+  params: URLSearchParams;
+}
+const tabHash: Record<Tab, string> = {
+  home: "#/",
+  search: "#/recherche",
+  library: "#/bibliotheque",
+  files: "#/fichiers",
+  work: "#/bibliotheque",
+  downloads: "#/telechargements",
+  wishlist: "#/suivis",
+  settings: "#/reglages",
+};
+function parseRoute(hash: string): Route {
+  const [rawPath, qs] = (hash.replace(/^#/, "") || "/").split("?");
+  const path = rawPath ?? "/";
+  const params = new URLSearchParams(qs ?? "");
+  if (path.startsWith("/oeuvre/"))
+    return { tab: "work", work: decodeURIComponent(path.slice(8)), params };
+  const byPath: Record<string, Tab> = {
+    "/": "home",
+    "/recherche": "search",
+    "/bibliotheque": "library",
+    "/fichiers": "files",
+    "/telechargements": "downloads",
+    "/suivis": "wishlist",
+    "/reglages": "settings",
+  };
+  return { tab: byPath[path] ?? "home", work: "", params };
+}
+const svg = (d: React.ReactNode) => (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    {d}
+  </svg>
+);
+const icons = {
+  home: svg(<path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z" />),
+  search: svg(<><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></>),
+  library: svg(<><rect x="4" y="3" width="4" height="18" rx="1" /><rect x="10" y="3" width="4" height="18" rx="1" /><path d="M16.5 4l3.5 1-4 16-3.4-.9" /></>),
+  wishlist: svg(<path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z" />),
+  downloads: svg(<path d="M12 4v11m-5-5 5 5 5-5M5 20h14" />),
+  settings: svg(<><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" /></>),
+};
 type AuthView = "login" | "register" | "totp";
 const oidcLoginPath = "/auth/oidc/login";
 // Set on explicit sign-out so the login page doesn't bounce straight back to
@@ -63,13 +119,6 @@ function writeSignedOut(value: boolean): void {
     // Storage unavailable: the login page just redirects as usual.
   }
 }
-const tabs: readonly Tab[] = [
-  "search",
-  "library",
-  "downloads",
-  "wishlist",
-  "settings",
-];
 
 interface LoginResponse {
   success?: boolean;
@@ -92,7 +141,32 @@ interface RegisterResponse {
 function App(): React.JSX.Element {
   const { t, locale, setLanguage } = useTranslation();
   const [auth, setAuth] = useState<AuthStatus | null>(null);
-  const [tab, setTab] = useState<Tab>("search");
+  const [route, setRoute] = useState<Route>(() => parseRoute(window.location.hash));
+  const tab = route.tab;
+  useEffect(() => {
+    const onHash = () => {
+      setRoute(parseRoute(window.location.hash));
+      setMobileNav(false);
+      setNavVersion((x) => x + 1);
+    };
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, []);
+  const go = useCallback((hash: string) => {
+    if (window.location.hash === hash) setNavVersion((x) => x + 1);
+    else window.location.hash = hash;
+  }, []);
+  const setTab = (next: Tab) => go(tabHash[next]);
+  const [topQuery, setTopQuery] = useState("");
+  const navItems: Array<[Tab, string, string, React.JSX.Element, string]> = [
+    ["home", "#/", t("nav_home"), icons.home, t("nav_home")],
+    ["search", "#/recherche", t("nav_search"), icons.search, t("rl_tab_search")],
+    ["library", "#/bibliotheque", t("nav_library"), icons.library, t("rl_tab_library")],
+    ["wishlist", "#/suivis", t("rl_tab_follow"), icons.wishlist, t("rl_tab_follow")],
+    ["downloads", "#/telechargements", t("nav_downloads"), icons.downloads, t("rl_tab_downloads")],
+  ];
+  const navOn = (key: Tab) =>
+    tab === key || (key === "library" && (tab === "work" || tab === "files"));
   const [mobileNav, setMobileNav] = useState(false);
   const [navVersion, setNavVersion] = useState(0);
   const [searchIntent, setSearchIntent] = useState<SearchIntent>();
@@ -223,127 +297,143 @@ function App(): React.JSX.Element {
       className="min-h-screen bg-slate-950 text-slate-200 font-sans"
     >
       <Toasts items={toasts} closeLabel={t("close")} onClose={dismiss} />
-      <header className="relative bg-slate-900 border-b border-slate-800">
-        <div className="max-w-7xl mx-auto px-4 py-3 flex justify-between gap-2">
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              className="hamburger-btn"
-              data-action="toggleMobileNav"
-              aria-label={t("nav_menu")}
-              aria-expanded={mobileNav}
-              aria-controls="main-nav"
-              onClick={() => setMobileNav(!mobileNav)}
-            >
-              ☰
-            </button>
-            <img src="/static/logo.svg" alt="" aria-hidden="true" className="h-7 w-7" />
-            <h1 className="text-lg font-bold text-white whitespace-nowrap">Librarr</h1>
-          </div>
-          <div className="flex gap-2 sm:gap-3 items-center min-w-0">
-            {activeDownloads > 0 && (
-              <button
-                type="button"
-                id="header-active-downloads"
-                data-action="openDownloads"
-                title={t("active_downloads_title", { n: activeDownloads })}
-                aria-label={t("active_downloads_title", { n: activeDownloads })}
-                className="inline-flex items-center gap-1 rounded-full bg-indigo-600 px-2.5 py-1 min-h-[1.75rem] text-xs font-semibold text-white hover:bg-indigo-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-400"
-                onClick={() => {
-                  setTab("downloads");
-                  setNavVersion((x) => x + 1);
-                  setMobileNav(false);
-                }}
-              >
-                <span aria-hidden="true">⬇</span>
-                {activeDownloads}
-              </button>
-            )}
-            <select
-              id="language-select"
-              data-action="selectLanguage"
-              aria-label={t("language_select")}
-              value={locale}
-              onChange={(e) => setLanguage(e.target.value as Locale)}
-              className="bg-slate-800 text-slate-100 border border-slate-600 rounded px-2 py-1 text-sm"
-            >
-              {LOCALES.map((code) => (
-                <option key={code} value={code}>
-                  {code.toUpperCase()}
-                </option>
-              ))}
-            </select>
-            {/* On a phone the name and role crowd out the logo: the
-                sign-out button stays, they come back from sm upwards. */}
-            <span id="header-username" className="hidden sm:inline truncate max-w-[10rem]">
-              {auth.username}
-            </span>
-            <span id="header-role" className="hidden sm:inline">
-              {auth.role}
-            </span>
-            <button
-              data-action="doLogout"
-              title={auth.username ? `${auth.username} (${auth.role})` : undefined}
-              className="text-sm text-slate-300 hover:text-white whitespace-nowrap"
-              onClick={() =>
-                void api<{ logout_url?: string }>("/api/logout", {
-                  method: "POST",
-                })
-                  .then((result) => {
-                    writeSignedOut(true);
-                    // SSO sessions also end at the identity provider (or
-                    // the proxy), or it would sign the browser back in.
-                    if (result.logout_url)
-                      window.location.assign(result.logout_url);
-                    else setAuth({ ...auth, authenticated: false });
-                  })
-                  .catch((e) => setNotice(String(e)))
-              }
-            >
-              {t("sign_out")}
-            </button>
-          </div>
-        </div>
-        <nav
-          id="main-nav"
-          aria-label={t("nav_primary")}
-          className={`max-w-7xl mx-auto px-2 flex flex-wrap gap-1 ${mobileNav ? "mobile-open" : ""}`}
+      <header className="rl-top">
+        <a className="rl-brand" href="#/" aria-label="Librarr">
+          <img src="/static/logo.svg" alt="" aria-hidden="true" />
+          <span>Librarr</span>
+        </a>
+        <form
+          className="rl-search"
+          role="search"
+          onSubmit={(e) => {
+            e.preventDefault();
+            const q = topQuery.trim();
+            if (!q) return go("#/recherche");
+            setSearchIntent({ query: q, media: "ebook", sequence: Date.now() });
+            go("#/recherche");
+          }}
         >
-          {tabs.map((item) => (
-            <button
-              key={item}
-              data-action="switchTab"
-              data-arg={item}
-              data-tab={item}
-              onClick={() => {
-                setTab(item);
-                setNavVersion((x) => x + 1);
-                setMobileNav(false);
-              }}
-              aria-current={tab === item ? "page" : undefined}
-              className={`nav-tab px-2 py-2 ${tab === item ? "active" : ""}`}
-            >
-              {t(
-                (
-                  {
-                    search: "nav_search",
-                    library: "nav_library",
-                    downloads: "nav_downloads",
-                    wishlist: "nav_wishlist",
-                    settings: "nav_settings",
-                  } as const
-                )[item],
-              )}
-            </button>
-          ))}
-        </nav>
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>
+          <input
+            value={topQuery}
+            onChange={(e) => setTopQuery(e.target.value)}
+            placeholder={t("rl_search_placeholder")}
+            aria-label={t("nav_search")}
+            enterKeyHint="search"
+          />
+        </form>
+        <div className="rl-account">
+          <button
+            className="rl-avatar"
+            aria-haspopup="menu"
+            aria-expanded={mobileNav}
+            title={auth.username ? `${auth.username} (${auth.role})` : t("rl_account")}
+            onClick={() => setMobileNav(!mobileNav)}
+          >
+            {(auth.username || "?").charAt(0).toUpperCase()}
+          </button>
+          {mobileNav && (
+            <div className="rl-menu" role="menu">
+              <div className="rl-menu-who">
+                {auth.username} · {auth.role}
+              </div>
+              <button role="menuitem" onClick={() => { setMobileNav(false); go("#/reglages"); }}>
+                {t("nav_settings")}
+              </button>
+              <label className="rl-menu-row">
+                <span>{t("language_select")}</span>
+                <select
+                  id="language-select"
+                  value={locale}
+                  onChange={(e) => setLanguage(e.target.value as Locale)}
+                >
+                  {LOCALES.map((code) => (
+                    <option key={code} value={code}>
+                      {code.toUpperCase()}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <button
+                role="menuitem"
+                data-action="doLogout"
+                onClick={() =>
+                  void api<{ logout_url?: string }>("/api/logout", { method: "POST" })
+                    .then((result) => {
+                      writeSignedOut(true);
+                      // SSO sessions also end at the identity provider (or
+                      // the proxy), or it would sign the browser back in.
+                      if (result.logout_url) window.location.assign(result.logout_url);
+                      else setAuth({ ...auth, authenticated: false });
+                    })
+                    .catch((e) => setNotice(String(e)))
+                }
+              >
+                {t("sign_out")}
+              </button>
+            </div>
+          )}
+        </div>
       </header>
-      <main className="max-w-7xl mx-auto p-4">
+      <aside className="rl-side" aria-label={t("nav_primary")}>
+        <a className="rl-brand" href="#/">
+          <img src="/static/logo.svg" alt="" aria-hidden="true" />
+          <span>Librarr</span>
+        </a>
+        {navItems.map(([key, hash, label, icon]) => (
+          <a key={key} href={hash} className={navOn(key) ? "on" : ""} aria-current={navOn(key) ? "page" : undefined}>
+            {icon}
+            <span>{label}</span>
+            {key === "downloads" && activeDownloads > 0 && <span className="rl-cnt">{activeDownloads}</span>}
+          </a>
+        ))}
+        <div className="rl-grow" />
+        <a href="#/reglages" className={tab === "settings" ? "on" : ""}>
+          {icons.settings}
+          <span>{t("nav_settings")}</span>
+        </a>
+      </aside>
+      <nav className="rl-tabs" aria-label={t("nav_primary")}>
+        {navItems.map(([key, hash, , icon, short]) => (
+          <a key={key} href={hash} className={navOn(key) ? "on" : ""} aria-current={navOn(key) ? "page" : undefined}>
+            {icon}
+            <span>{short}</span>
+            {key === "downloads" && activeDownloads > 0 && <span className="rl-badge">{activeDownloads}</span>}
+          </a>
+        ))}
+      </nav>
+      <main className="rl-main">
         <Search
           setNotice={setNotice}
           intent={searchIntent}
           active={tab === "search"}
           admin={auth.role === "admin"}
         />
+        {tab === "home" && <Home key={navVersion} go={go} setNotice={setNotice} />}
+        {tab === "library" && (
+          <WorksLibrary
+            filter={(route.params.get("f") as "all") || "all"}
+            go={go}
+            setNotice={setNotice}
+            onFiles={() => go("#/fichiers")}
+          />
+        )}
+        {tab === "files" && (
+          <>
+            <button className="rl-link" onClick={() => go("#/bibliotheque")}>‹ {t("rl_works_view")}</button>
+            <Library setNotice={setNotice} />
+          </>
+        )}
+        {tab === "work" && (
+          <WorkPage
+            workKey={route.work}
+            setNotice={setNotice}
+            searchFor={(query, media) => {
+              setSearchIntent({ query, media, sequence: Date.now() });
+              go("#/recherche");
+            }}
+          />
+        )}
         {tab === "wishlist" && (
           <Wanted
             key={navVersion}
@@ -351,7 +441,7 @@ function App(): React.JSX.Element {
             setNotice={setNotice}
             onSearch={(query, media) => {
               setSearchIntent({ query, media, sequence: Date.now() });
-              setTab("search");
+              go("#/recherche");
             }}
           />
         )}
@@ -362,7 +452,6 @@ function App(): React.JSX.Element {
             setNotice={setNotice}
           />
         )}
-        {tab === "library" && <Library setNotice={setNotice} />}
         {tab === "downloads" && <Downloads setNotice={setNotice} />}
       </main>
     </div>
