@@ -1,7 +1,11 @@
 package download
 
 import (
+	"fmt"
 	"log/slog"
+	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/JeremiahM37/librarr/internal/config"
@@ -97,6 +101,23 @@ func settleWantedImport(database *db.DB, organizer *organize.Organizer, cfg *con
 		return
 	}
 	newFormat := strings.ToUpper(newItem.FileFormat)
+
+	if item.LibraryItemID != 0 && item.LibraryItemID != outcome.ID {
+		if held, herr := database.GetItem(item.LibraryItemID); herr == nil && held != nil {
+			if nv, ok := fileVolume(newItem.FilePath); ok {
+				if hv, ok := fileVolume(held.FilePath); ok && hv != nv {
+					// A followed series delivered another volume: a new book,
+					// not a rival copy of the one held. Keep it and leave the
+					// row on its current file.
+					_ = database.SetWishlistActiveJob(item.ID, "")
+					slog.Info("wanted: series volume imported", "wanted_id", wantedID, "volume", nv, "library_item_id", outcome.ID, "ref", rel.ref)
+					_ = database.LogEvent("wanted_satisfied", newItem.Title, fmt.Sprintf("Series volume %d imported (%s)", nv, newFormat), &outcome.ID, "")
+					_ = database.RecordWishlistSearch(wantedID, fmt.Sprintf("imported volume %d (%s)", nv, newFormat))
+					return
+				}
+			}
+		}
+	}
 
 	if item.LibraryItemID != 0 {
 		profile := database.ResolveQualityProfile(item.QualityProfileID, item.MediaType).Profile()
@@ -200,4 +221,21 @@ func retireSuperseded(database *db.DB, organizer *organize.Organizer, cfg *confi
 	}
 	slog.Info("wanted: upgrade complete, superseded file removed", "wanted_id", wantedID, "old_path", old.FilePath, "new_path", newPath)
 	_ = database.LogEvent("wanted_upgraded", old.Title, detail, newID, "")
+}
+
+// volumeInName matches the volume a file name gives ("Tome 6", "T06",
+// "Vol.12", "Book 3", "#4"); a bare year is never taken for a volume.
+var volumeInName = regexp.MustCompile(`(?i)(?:^|[^a-z])(?:tome|vol(?:ume)?|t|book|livre|#)[ ._-]*0*([0-9]{1,4})(?:[^0-9]|$)`)
+
+// fileVolume reports the volume number in a library file name, if any.
+func fileVolume(path string) (int, bool) {
+	m := volumeInName.FindStringSubmatch(filepath.Base(path))
+	if m == nil {
+		return 0, false
+	}
+	n, err := strconv.Atoi(m[1])
+	if err != nil || n < 1 || n > 1000 {
+		return 0, false
+	}
+	return n, true
 }

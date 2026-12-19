@@ -46,6 +46,7 @@ func newWantedHarness(t *testing.T) *wantedHarness {
 		}
 		w.Header().Set("Content-Type", "application/epub+zip")
 		_, _ = w.Write(fakeEPUB)
+		_, _ = w.Write([]byte(r.URL.Query().Get("vol"))) // distinct bytes per volume
 	}))
 	t.Cleanup(h.server.Close)
 
@@ -331,5 +332,47 @@ func TestWantedGrab_WorseFormatIsRejectedAndRemoved(t *testing.T) {
 	}
 	if !saw {
 		t.Fatal("expected a wanted_rejected activity event")
+	}
+}
+
+// TestWantedGrab_NextSeriesVolumeIsKept: a followed series that delivers its
+// next volume in the same format is a new book, not a rival copy. It must be
+// kept, not removed and blocklisted as "cutoff met".
+func TestWantedGrab_NextSeriesVolumeIsKept(t *testing.T) {
+	h := newWantedHarness(t)
+	wantedID, _ := h.db.AddWishlistItem("Primal Hunter", "", "ebook")
+	job, _ := h.manager.StartDirectDownloadFor(h.server.URL+"/d?rel=t5&vol=5", "Primal Hunter Tome 5", "gutenberg", "g-5", "", wantedID)
+	h.waitJob(job, "completed")
+	first, _ := h.db.GetWishlistItem(wantedID)
+	if first.LibraryItemID == 0 {
+		t.Fatalf("setup: %+v", first)
+	}
+	job2, _ := h.manager.StartDirectDownloadFor(h.server.URL+"/d?rel=t6&vol=6", "Primal Hunter Tome 6", "gutenberg", "g-6", "", wantedID)
+	h.waitJob(job2, "completed")
+	if h.db.IsBlocklisted(h.server.URL+"/d?rel=t6&vol=6", "") {
+		t.Fatal("the next volume must not be blocklisted")
+	}
+	if files := libraryFiles(t, h.cfg.EbookDir); len(files) != 2 {
+		t.Fatalf("both volumes should stay in the library, got %v", files)
+	}
+	w, _ := h.db.GetWishlistItem(wantedID)
+	if w.LibraryItemID != first.LibraryItemID || !strings.Contains(w.LastResult, "imported volume 6") {
+		t.Fatalf("row should keep its file and report the new volume: %+v", w)
+	}
+}
+
+func TestFileVolume(t *testing.T) {
+	cases := map[string]int{
+		"/a/Zogarth - Primal Hunter - Tome 6 (2026).epub":         6,
+		"/a/Zogarth.Primal.Hunter.Tome.5.2026.FR.EPUB-NoTag.epub": 5,
+		"Dandadan - Vol. 16.cbz":                                  16,
+		"Demon.Slave.T17.CBZ.Fr.cbz":                              17,
+		"Dune (1965).epub":                                        0,
+	}
+	for in, want := range cases {
+		got, ok := fileVolume(in)
+		if (want == 0 && ok) || (want != 0 && got != want) {
+			t.Errorf("fileVolume(%q) = %d,%v want %d", in, got, ok, want)
+		}
 	}
 }
