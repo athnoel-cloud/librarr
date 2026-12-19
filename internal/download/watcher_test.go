@@ -912,3 +912,23 @@ func TestImportTorrentRecordsImportState(t *testing.T) {
 		t.Fatal("unknown hash must have no state")
 	}
 }
+
+// Torrents imported before a restart are remembered from the activity log.
+func TestWatcherRemembersImportsAcrossRestarts(t *testing.T) {
+	database, err := db.New(filepath.Join(t.TempDir(), "w.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	if err := database.LogEvent("torrent_import", "Some.Release", "Imported manga from torrent", nil, "abc123"); err != nil {
+		t.Fatal(err)
+	}
+	w := NewWatcher(&config.Config{}, database, nil, nil, nil, nil, nil)
+	w.rememberImported()
+	if _, ok := w.imported.Load("abc123"); !ok {
+		t.Fatal("an import logged before the restart must be remembered")
+	}
+	if st, ok := w.ImportState("abc123"); !ok || st.State != "imported" {
+		t.Fatalf("state = %+v, want imported", st)
+	}
+}
