@@ -96,3 +96,36 @@ func TestHandleWorksGroupsVolumes(t *testing.T) {
 		t.Fatalf("unknown work: HTTP %d", rr.Code)
 	}
 }
+
+func TestSearchContextOwnedVolumes(t *testing.T) {
+	database := newTestDB(t)
+	s := &Server{cfg: &config.Config{}, db: database}
+	for i, it := range []models.LibraryItem{
+		{Title: "Dreamland.T19.cbz", FilePath: "/lib/_cibles/Dreamland/Dreamland - Vol. 19.cbz", MediaType: "manga", FileFormat: "cbz", AddedAt: time.Now()},
+		{Title: "Dreamland.T20.cbz", FilePath: "/lib/_cibles/Dreamland/Dreamland - Vol. 20.cbz", MediaType: "manga", FileFormat: "cbz", AddedAt: time.Now()},
+	} {
+		it := it
+		it.ContentHash = string(rune('a' + i))
+		if _, err := database.AddItem(&it); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rr := httptest.NewRecorder()
+	s.handleSearchContext(rr, httptest.NewRequest("GET", "/api/search/context?q=Dreamland+T21&type=manga", nil))
+	var out struct {
+		Title   string `json:"title"`
+		WorkKey string `json:"work_key"`
+		Owned   []int  `json:"owned_volumes"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &out); err != nil || rr.Code != 200 {
+		t.Fatalf("HTTP %d %v %s", rr.Code, err, rr.Body.String())
+	}
+	if out.Title != "Dreamland" || out.WorkKey == "" || len(out.Owned) != 2 || out.Owned[0] != 19 {
+		t.Fatalf("unexpected context: %+v", out)
+	}
+	rr = httptest.NewRecorder()
+	s.handleSearchContext(rr, httptest.NewRequest("GET", "/api/search/context?q=", nil))
+	if rr.Code != 400 {
+		t.Fatalf("empty query: HTTP %d", rr.Code)
+	}
+}
