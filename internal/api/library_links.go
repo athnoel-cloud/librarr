@@ -27,6 +27,13 @@ func (s *Server) libraryItemsJSON(items []models.LibraryItem) []map[string]inter
 	}
 	for i, item := range items {
 		for _, link := range stored[item.ID] {
+			if link.Service == links.ServiceKavita && link.CoverPath != "" && s.kavita != nil {
+				if relay := kavitaCoverRelay(link.CoverPath); relay != "" {
+					if _, ok := out[i]["cover_url"]; !ok {
+						out[i]["cover_url"] = relay
+					}
+				}
+			}
 			var base, key string
 			switch link.Service {
 			case links.ServiceKavita:

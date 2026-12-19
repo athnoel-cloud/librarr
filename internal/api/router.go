@@ -57,6 +57,9 @@ type Server struct {
 	coverResolver  *metadata.CoverResolver
 	coverStore     *covers.Store
 	linkSync       *links.Syncer
+	// kavita reads series and relays covers for the work pages (nil when
+	// Kavita is not configured).
+	kavita *scheduler.Kavita
 }
 
 // NewServer creates the HTTP API server.
@@ -168,6 +171,7 @@ func NewServer(cfg *config.Config, database *db.DB, searchMgr *search.Manager, d
 		coverStore:     coverStore,
 		coverJob:       covers.NewJob(database, coverStore, coverJobResolver, func() []string { return coverMediaTypes }),
 		linkSync:       links.NewSyncer(cfg, database),
+		kavita:         scheduler.NewKavita(cfg),
 	}
 	if targets != nil {
 		targets.SetAfterImport(s.linkSync.Kick)
@@ -385,6 +389,9 @@ func (s *Server) registerDownloadRoutes() {
 func (s *Server) registerLibraryRoutes() {
 	// Library.
 	s.mux.HandleFunc("GET /api/library", s.handleLibrary)
+	s.mux.HandleFunc("GET /api/works", s.handleWorks)
+	s.mux.HandleFunc("GET /api/works/{key}", s.handleWork)
+	s.mux.HandleFunc("GET /api/kavita/cover", s.handleKavitaCover)
 	s.mux.HandleFunc("GET /api/library/audiobooks", s.handleLibraryAudiobooks)
 	s.mux.HandleFunc("GET /api/library/manga", s.handleLibraryManga)
 	s.mux.HandleFunc("DELETE /api/library/book/{id}", s.handleDeleteBook)
