@@ -1,6 +1,12 @@
 // Existing English/Russian UI catalog, retained from the pre-React frontend.
 export const catalog = {
   en: {
+    grp_volume: "Volume {n}",
+    grp_packs: "Packs and complete sets",
+    grp_other: "Other releases",
+    grp_n_versions: "{n} releases",
+    grp_more: "See the {n} other releases",
+    grp_fold: "Fold",
     rl_detailed_view: "Detailed view",
     rl_nothing_followed: "Nothing followed yet. Open a series and tap Follow.",
     rl_st_downloading: "Downloading",
@@ -798,6 +804,12 @@ export const catalog = {
     zlibrary_enabled: "Z-Library",
   },
   fr: {
+    grp_volume: "Tome {n}",
+    grp_packs: "Intégrales et packs",
+    grp_other: "Autres versions",
+    grp_n_versions: "{n} versions",
+    grp_more: "Voir les {n} autres versions",
+    grp_fold: "Replier",
     rl_detailed_view: "Vue détaillée",
     rl_nothing_followed: "Rien de suivi pour l'instant. Ouvrez une série et touchez Suivre.",
     rl_st_downloading: "En téléchargement",
