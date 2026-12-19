@@ -138,6 +138,27 @@ const coverFieldMax = 300;
 const encoder = new TextEncoder();
 const isHttp = (value?: string) => !!value && /^https?:\/\//.test(value);
 const formatOf = (result: SearchResult) => (result.format || "").toLowerCase();
+interface SearchContext {
+  title: string;
+  author?: string;
+  year?: string;
+  cover_url?: string;
+  summary?: string;
+  summary_source?: string;
+  work_key?: string;
+  owned_volumes?: number[];
+}
+// [1,2,3,5,7,8] -> "T1–T3, T5, T7–T8"
+function volumeRanges(v: number[]): string {
+  const out: string[] = [];
+  for (let i = 0; i < v.length; ) {
+    let j = i;
+    while (j + 1 < v.length && v[j + 1] === (v[j] ?? 0) + 1) j++;
+    out.push(i === j ? `T${v[i]}` : `T${v[i]}–T${v[j]}`);
+    i = j + 1;
+  }
+  return out.join(", ");
+}
 const indexerOf = (result: SearchResult) =>
   result.indexer || result.source || "";
 const sizeText = (result: SearchResult) =>
@@ -418,6 +439,10 @@ interface RowProps {
   onDetails: () => void;
   onCopy: () => void;
   onBlock: () => void;
+  /** Readable name ("Primal Hunter · Tome 1 · 2024"); the release name then shows small below. */
+  pretty?: string;
+  /** Why the release scores as it does: ok = in its favour. */
+  why?: Array<{ ok: boolean; text: string }>;
 }
 function releaseMenu(p: RowProps, t: Translate): MenuItem[] {
   const items: MenuItem[] = [
@@ -513,12 +538,22 @@ function ResultRow(p: RowProps) {
             className={titleButton}
             onClick={p.onDetails}
           >
-            {result.title}
+            {p.pretty ?? result.title}
           </button>
         </h3>
         {result.in_library && <InLibrary result={result} />}
         {p.blocked && <Badge tone="danger">{t("blocked")}</Badge>}
       </div>
+      {p.pretty && <div className="rl-raw">{result.title}</div>}
+      {p.why && p.why.length > 0 && (
+        <div className="rl-why">
+          {p.why.map((w) => (
+            <span key={w.text} className={w.ok ? "ok" : "ko"}>
+              {w.ok ? "✓" : "⚠"} {w.text}
+            </span>
+          ))}
+        </div>
+      )}
       <Meta result={result} lang={p.lang} />
     </ListRow>
   );
@@ -819,6 +854,8 @@ export function Search({
   // The query the results answer (the box may already hold the next one).
   const [answered, setAnswered] = useState("");
   const [openGroups, setOpenGroups] = useState<Set<string>>(new Set());
+  const [ctx, setCtx] = useState<SearchContext | null>(null);
+  const [ctxOpen, setCtxOpen] = useState(false);
   const [media, setMedia] = useState<MediaType>("ebook");
   const [results, setResults] = useState<SearchResult[]>([]);
   const [sort, setSort] = useState<Sort>("relevance");
@@ -886,46 +923,86 @@ export function Search({
     [annotated, filters, sort],
   );
   // A series search ("Primal Hunter") answers with many releases of many
-  // volumes: group them by volume, best release first (current sort), the
-  // others folded. Packs and ranges ("T01 à 05", "Books 1-11") get their own
-  // group. Only kicks in when at least two volumes are recognised.
-  const groups = useMemo(() => {
+  // volumes: group them by volume, best release first (French first, then
+  // the current sort), the others folded. Volumes already owned (library and
+  // Kavita) are marked and folded to the end; packs, unnumbered releases and,
+  // in the books tab, audiobooks get their own sections. Every row also gets
+  // a readable name and the reasons behind its score.
+  const AUDIO = /^(m4b|mp3|m4a|aac|flac|ogg|opus)$/;
+  const isAudio = (r: SearchResult) =>
+    AUDIO.test(formatOf(r)) || /^audio/i.test(r.category ?? "") || /\b(m4b|mp3|audiobook|livre audio)\b/i.test(r.title);
+  const volParse = useMemo(() => {
     const words = answered
       .toLowerCase()
       .normalize("NFD")
-      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/[̀-ͯ]/g, "")
       .split(/[^a-z0-9]+/)
       .filter((w) => w && !/^(t|tome|vol|volume|\d+)$/.test(w));
-    if (words.length === 0) return null;
     const sep = "[^a-z0-9]+";
-    const head = new RegExp(words.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join(sep) + "(.{0,40})", "i");
+    const head = words.length
+      ? new RegExp(words.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join(sep) + "(.{0,40})", "i")
+      : null;
     const marker = /^[^a-z0-9]*(?:(?:tome|vol(?:ume)?|t|book|livre|#)[^a-z0-9]*)?0*(\d{1,3})(?!\d)([^a-z0-9]*(?:a|à|-|to|et)[^a-z0-9]*0*\d{1,3}(?!\d))?/i;
     const loose = /(?:^|[^a-z0-9])(?:tome|vol(?:ume)?|t|book|livre)[^a-z0-9]*0*(\d{1,3})(?!\d)/i;
-    const volOf = (title: string): number | "pack" | null => {
-      const plain = title.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+    return (title: string): number | "pack" | null => {
+      const plain = title.normalize("NFD").replace(/[̀-ͯ]/g, "");
       if (/\b(int[eé]grale|complete|coffret|omnibus|books?\s*\d+\s*-\s*\d+)\b/i.test(plain)) return "pack";
-      const m = plain.match(head);
-      const after = m?.[1] ?? "";
+      const after = head ? (plain.match(head)?.[1] ?? "") : "";
       const v = after.match(marker);
       if (v && !/^(19|20)\d\d$/.test(v[1] ?? "")) return v[2] ? "pack" : Number(v[1]);
       const l = plain.match(loose);
       return l ? Number(l[1]) : null;
     };
-    const byVol = new Map<string, { label: number | "pack" | "other"; items: typeof rendered }>();
+  }, [answered]);
+  const owned = useMemo(() => new Set(ctx?.owned_volumes ?? []), [ctx]);
+  const describe = (r: SearchResult, lang?: DetectedLang) => {
+    const vol = volParse(r.title);
+    const name = ctx?.title || answered;
+    const year = r.year || r.title.match(/(?:^|[^0-9])((?:19|20)\d\d)(?:[^0-9]|$)/)?.[1];
+    const author = r.author || ctx?.author;
+    const parts = [name];
+    if (typeof vol === "number") parts.push(t("grp_volume", { n: vol }));
+    if (vol === "pack") parts.push(t("grp_pack_one"));
+    if (author && !name.toLowerCase().includes(author.toLowerCase())) parts.push(author);
+    if (year) parts.push(String(year));
+    const why: Array<{ ok: boolean; text: string }> = [];
+    const code = lang?.code;
+    if (code === "fr") why.push({ ok: true, text: t("why_fr") });
+    else if (code === "multi") why.push({ ok: true, text: t("why_multi") });
+    else if (code) why.push({ ok: false, text: t("why_lang", { lang: code.toUpperCase() }) });
+    const fmt = formatOf(r);
+    if (media === "ebook" && isAudio(r)) why.push({ ok: false, text: t("why_audio") });
+    else if (fmt) why.push({ ok: (r.score_breakdown?.format_score ?? 1) > 0, text: fmt.toUpperCase() });
+    const seeds = r.seeders;
+    if (typeof seeds === "number")
+      why.push(seeds >= 10 ? { ok: true, text: t("why_seeds", { n: seeds }) } : { ok: false, text: t("why_few_seeds", { n: seeds }) });
+    const tm = r.score_breakdown?.title_match;
+    if (typeof tm === "number" && tm <= 0) why.push({ ok: false, text: t("why_title_far") });
+    if (typeof vol === "number" && owned.has(vol)) why.push({ ok: false, text: t("why_owned") });
+    return { pretty: answered ? parts.join(" · ") : undefined, why };
+  };
+  const groups = useMemo(() => {
+    if (!answered) return null;
+    type G = { key: string; label: number | "pack" | "other" | "audio"; owned: boolean; items: typeof rendered };
+    const byKey = new Map<string, G>();
     for (const entry of rendered) {
-      const v = volOf(entry.result.title);
+      const audio = media === "ebook" && isAudio(entry.result);
+      const v = audio ? "audio" : volParse(entry.result.title);
       const key = v === null ? "other" : String(v);
-      const g = byVol.get(key) ?? { label: v === null ? "other" : v, items: [] };
+      const g = byKey.get(key) ?? { key, label: v === null ? "other" : v, owned: typeof v === "number" && owned.has(v), items: [] };
       g.items.push(entry);
-      byVol.set(key, g);
+      byKey.set(key, g);
     }
-    const numbered = [...byVol.values()].filter((g) => typeof g.label === "number");
-    if (numbered.length < 2) return null;
-    const rank = (l: number | "pack" | "other") => (l === "pack" ? 1e6 : l === "other" ? 2e6 : l);
-    return [...byVol.entries()]
-      .map(([key, g]) => ({ key, ...g }))
-      .sort((a, b) => rank(a.label) - rank(b.label));
-  }, [rendered, answered]);
+    const all = [...byKey.values()];
+    const numbered = all.filter((g) => typeof g.label === "number");
+    const audioCount = byKey.get("audio")?.items.length ?? 0;
+    if (numbered.length < 2 && audioCount === 0) return null;
+    const pref = (e: (typeof rendered)[number]) => (e.lang?.code === "fr" ? 0 : e.lang?.code === "multi" ? 1 : 2);
+    for (const g of all) g.items = [...g.items].sort((a, b) => pref(a) - pref(b));
+    const rank = (g: G) =>
+      (g.owned ? 1e7 : 0) + (g.label === "pack" ? 1e6 : g.label === "other" ? 2e6 : g.label === "audio" ? 3e6 : (g.label as number));
+    return all.sort((a, b) => rank(a) - rank(b));
+  }, [rendered, answered, owned, volParse, media]);
   const filtersActive =
     !!filters.lang ||
     !!filters.format ||
@@ -1082,6 +1159,11 @@ export function Search({
     if (!value.trim()) return;
     setAnswered(value.trim());
     setOpenGroups(new Set());
+    setCtx(null);
+    setCtxOpen(false);
+    void api<SearchContext>(`/api/search/context?q=${encodeURIComponent(value.trim())}&type=${kind}`)
+      .then(setCtx)
+      .catch(() => undefined);
     abort.current?.abort();
     const controller = new AbortController();
     abort.current = controller;
@@ -1566,6 +1648,40 @@ export function Search({
           }
         />
       )}
+      {ctx && answered && (ctx.summary || ctx.cover_url || (ctx.owned_volumes?.length ?? 0) > 0) && (
+        <section className="rl-ctx">
+          {ctx.cover_url && (
+            <img className="rl-ctx-cv" src={ctx.cover_url} alt="" loading="lazy" onError={(e) => e.currentTarget.remove()} />
+          )}
+          <div className="rl-ctx-body">
+            <h2 className="rl-ctx-t">{ctx.title}</h2>
+            <div className="rl-ctx-sub">
+              {[ctx.author, ctx.year].filter(Boolean).join(" · ")}
+            </div>
+            {(ctx.owned_volumes?.length ?? 0) > 0 && (
+              <div className="rl-ctx-owned">
+                ✓ {t("ctx_owned", { list: volumeRanges(ctx.owned_volumes ?? []) })}
+              </div>
+            )}
+            {ctx.summary && (
+              <>
+                <p className={`rl-ctx-sum ${ctxOpen ? "open" : ""}`}>{ctx.summary}</p>
+                <button className="rl-link" onClick={() => setCtxOpen(!ctxOpen)}>
+                  {ctxOpen ? t("grp_fold") : t("ctx_read_more")}
+                </button>
+                {ctx.summary_source && <span className="rl-ctx-src"> · {ctx.summary_source}</span>}
+              </>
+            )}
+            {ctx.work_key && (
+              <div>
+                <a className="rl-link" href={`#/oeuvre/${encodeURIComponent(ctx.work_key)}`}>
+                  {t("ctx_open_work")} ›
+                </a>
+              </div>
+            )}
+          </div>
+        </section>
+      )}
       <div
         id="search-results"
         className={
@@ -1582,12 +1698,19 @@ export function Search({
                   ? t("grp_packs")
                   : g.label === "other"
                     ? t("grp_other")
-                    : t("grp_volume", { n: g.label });
-              const visible = open ? g.items : g.items.slice(0, 1);
+                    : g.label === "audio"
+                      ? t("grp_audio")
+                      : t("grp_volume", { n: g.label });
+              // Owned volumes and audiobooks in the books tab start folded.
+              const folded = g.owned || g.label === "audio";
+              const visible = open ? g.items : folded ? [] : g.items.slice(0, 1);
               return (
                 <section key={g.key} className="rl-group" aria-label={label}>
-                  <h3 className="rl-group-h">
-                    {label}
+                  <h3 className={`rl-group-h ${g.owned ? "owned" : ""}`}>
+                    <span className="rl-group-l">
+                      {label}
+                      {g.owned && <em>✓ {t("grp_owned")}</em>}
+                    </span>
                     <span>{g.items.length === 1 ? t("grp_one_version") : t("grp_n_versions", { n: g.items.length })}</span>
                   </h3>
                   {visible.map(({ result, lang }) => {
@@ -1606,10 +1729,11 @@ export function Search({
                         onDetails={() => setDetail(result)}
                         onCopy={() => void copyName(result)}
                         onBlock={() => void block(result)}
+                        {...describe(result, lang)}
                       />
                     );
                   })}
-                  {g.items.length > 1 && (
+                  {(g.items.length > 1 || folded) && (
                     <button
                       className="rl-link rl-group-more"
                       aria-expanded={open}
@@ -1622,7 +1746,13 @@ export function Search({
                         })
                       }
                     >
-                      {open ? t("grp_fold") : g.items.length === 2 ? t("grp_more_one") : t("grp_more", { n: g.items.length - 1 })}
+                      {open
+                        ? t("grp_fold")
+                        : folded
+                          ? t("grp_show", { n: g.items.length })
+                          : g.items.length === 2
+                            ? t("grp_more_one")
+                            : t("grp_more", { n: g.items.length - 1 })}
                     </button>
                   )}
                 </section>
@@ -1641,6 +1771,7 @@ export function Search({
             onDetails: () => setDetail(result),
             onCopy: () => void copyName(result),
             onBlock: () => void block(result),
+            ...(view === "list" ? describe(result, lang) : {}),
           };
           return view === "cards" ? (
             <ResultCard key={`${key}:${index}`} {...props} />

@@ -248,3 +248,18 @@ func (k *kavitaVolumes) Image(ctx context.Context, kind string, id int) (*http.R
 	}
 	return resp, nil
 }
+
+// Summary returns the series summary Kavita holds ("" when none).
+func (k *kavitaVolumes) Summary(ctx context.Context, seriesID int) string {
+	token, err := k.login(ctx)
+	if err != nil {
+		return ""
+	}
+	var meta struct {
+		Summary string `json:"summary"`
+	}
+	if err := k.get(ctx, token, fmt.Sprintf("/api/Series/metadata?seriesId=%d", seriesID), &meta); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(meta.Summary)
+}

@@ -392,6 +392,7 @@ func (s *Server) registerLibraryRoutes() {
 	s.mux.HandleFunc("GET /api/works", s.handleWorks)
 	s.mux.HandleFunc("GET /api/works/{key}", s.handleWork)
 	s.mux.HandleFunc("GET /api/kavita/cover", s.handleKavitaCover)
+	s.mux.HandleFunc("GET /api/search/context", s.handleSearchContext)
 	s.mux.HandleFunc("GET /api/library/audiobooks", s.handleLibraryAudiobooks)
 	s.mux.HandleFunc("GET /api/library/manga", s.handleLibraryManga)
 	s.mux.HandleFunc("DELETE /api/library/book/{id}", s.handleDeleteBook)
