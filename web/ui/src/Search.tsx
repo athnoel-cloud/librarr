@@ -992,7 +992,7 @@ export function Search({
   };
   const groups = useMemo(() => {
     if (!answered) return null;
-    type G = { key: string; label: number | "pack" | "other" | "audio" | "chapter"; owned: boolean; items: typeof rendered };
+    type G = { key: string; label: number | "pack" | "other" | "audio" | "chapter" | "owned"; owned: boolean; items: typeof rendered };
     const byKey = new Map<string, G>();
     for (const entry of rendered) {
       const audio = media === "ebook" && isAudio(entry.result);
@@ -1002,7 +1002,13 @@ export function Search({
       g.items.push(entry);
       byKey.set(key, g);
     }
-    const all = [...byKey.values()];
+    let all = [...byKey.values()];
+    // Volumes already owned collapse into one folded section.
+    const ownedGroups = all.filter((g) => g.owned).sort((a, b) => (a.label as number) - (b.label as number));
+    if (ownedGroups.length > 1) {
+      all = all.filter((g) => !g.owned);
+      all.push({ key: "owned", label: "owned", owned: true, items: ownedGroups.flatMap((g) => g.items) });
+    }
     const numbered = all.filter((g) => typeof g.label === "number");
     const audioCount = byKey.get("audio")?.items.length ?? 0;
     if (numbered.length < 2 && audioCount === 0) return null;
@@ -1705,7 +1711,9 @@ export function Search({
               const label =
                 g.label === "pack"
                   ? t("grp_packs")
-                  : g.label === "other"
+                  : g.label === "owned"
+                    ? t("grp_owned_all", { list: volumeRanges(ctx?.owned_volumes ?? []) })
+                    : g.label === "other"
                     ? t("grp_other")
                     : g.label === "audio"
                       ? t("grp_audio")
@@ -1720,7 +1728,7 @@ export function Search({
                   <h3 className={`rl-group-h ${g.owned ? "owned" : ""}`}>
                     <span className="rl-group-l">
                       {label}
-                      {g.owned && <em>✓ {t("grp_owned")}</em>}
+                      {g.owned && g.label !== "owned" && <em>✓ {t("grp_owned")}</em>}
                     </span>
                     <span className="rl-group-n">{g.items.length === 1 ? t("grp_one_version") : t("grp_n_versions", { n: g.items.length })}</span>
                   </h3>
@@ -1760,7 +1768,9 @@ export function Search({
                       {open
                         ? t("grp_fold")
                         : folded
-                          ? t("grp_show", { n: g.items.length })
+                          ? g.items.length === 1
+                            ? t("grp_show_one")
+                            : t("grp_show", { n: g.items.length })
                           : g.items.length === 2
                             ? t("grp_more_one")
                             : t("grp_more", { n: g.items.length - 1 })}
