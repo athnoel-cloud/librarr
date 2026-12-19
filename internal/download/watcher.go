@@ -60,6 +60,7 @@ func (w *Watcher) Start(ctx context.Context) {
 		return
 	}
 
+	w.rememberImported()
 	slog.Info("download completion watcher started", "torrent", w.torrent != nil, "sabnzbd", watchNZB, "interval", "30s")
 	ticker := time.NewTicker(30 * time.Second)
 	defer ticker.Stop()
@@ -75,6 +76,28 @@ func (w *Watcher) Start(ctx context.Context) {
 		case <-ticker.C:
 			w.poll()
 		}
+	}
+}
+
+// rememberImported reloads the torrents imported before this start, so the
+// ones kept seeding are not imported again on every restart.
+func (w *Watcher) rememberImported() {
+	if w.db == nil {
+		return
+	}
+	hashes, err := w.db.ImportedTorrentHashes()
+	if err != nil {
+		slog.Warn("could not reload imported torrents", "error", err)
+		return
+	}
+	for _, h := range hashes {
+		w.imported.Store(h, struct{}{})
+		if _, ok := w.importStates.Load(h); !ok {
+			w.setImportState(h, "imported", "")
+		}
+	}
+	if len(hashes) > 0 {
+		slog.Info("imported torrents remembered", "count", len(hashes))
 	}
 }
 

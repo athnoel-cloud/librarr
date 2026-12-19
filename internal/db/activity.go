@@ -23,6 +23,26 @@ func (d *DB) LogEvent(eventType, title, detail string, libraryItemID *int64, job
 	return err
 }
 
+// ImportedTorrentHashes returns the info hashes of every torrent the watcher
+// has imported, from the "torrent_import" events it logs, so a restart does
+// not import the torrents still seeding all over again.
+func (d *DB) ImportedTorrentHashes() ([]string, error) {
+	rows, err := d.db.Query(`SELECT DISTINCT job_id FROM activity_log WHERE event_type = 'torrent_import' AND job_id != ''`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var hashes []string
+	for rows.Next() {
+		var h string
+		if err := rows.Scan(&h); err != nil {
+			return nil, err
+		}
+		hashes = append(hashes, h)
+	}
+	return hashes, rows.Err()
+}
+
 // GetActivity returns recent activity, newest first.
 func (d *DB) GetActivity(limit, offset int) ([]models.ActivityEvent, error) {
 	rows, err := d.db.Query(
