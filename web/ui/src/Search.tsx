@@ -1588,7 +1588,7 @@ export function Search({
                 <section key={g.key} className="rl-group" aria-label={label}>
                   <h3 className="rl-group-h">
                     {label}
-                    <span>{t("grp_n_versions", { n: g.items.length })}</span>
+                    <span>{g.items.length === 1 ? t("grp_one_version") : t("grp_n_versions", { n: g.items.length })}</span>
                   </h3>
                   {visible.map(({ result, lang }) => {
                     const key = keyOf(result);
@@ -1622,7 +1622,7 @@ export function Search({
                         })
                       }
                     >
-                      {open ? t("grp_fold") : t("grp_more", { n: g.items.length - 1 })}
+                      {open ? t("grp_fold") : g.items.length === 2 ? t("grp_more_one") : t("grp_more", { n: g.items.length - 1 })}
                     </button>
                   )}
                 </section>
